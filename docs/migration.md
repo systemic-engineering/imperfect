@@ -26,6 +26,8 @@ What does "partial success" mean in your domain?
 | Iterative refinement, convergence loops | `ConvergenceLoss` |
 | Partial observation, missing dimensions | `ApertureLoss` |
 | Routing decisions, classifier selection | `RoutingLoss` |
+| Values taken under a named ruler | `Readings<V, R>` |
+| A list of what was lost (events, names, addresses) | `Located<Vec<T>>` (or `HashSet`, `BTreeSet`, `String`) |
 | Something else | [Implement your own](loss-types.md) |
 
 ## Step 2: Convert return types
@@ -56,7 +58,7 @@ fn process(input: &str) -> Imperfect<i32, String, ConvergenceLoss> {
         Err(e) => return Imperfect::Failure(e.to_string(), ConvergenceLoss::zero()),
     };
     if n > 100 {
-        Imperfect::Partial(100, ConvergenceLoss::new(1))  // clamped — loss recorded
+        Imperfect::Partial(100, ConvergenceLoss::new(1, "fixed point"))  // clamped — loss recorded
     } else {
         Imperfect::Success(n)
     }
@@ -123,7 +125,7 @@ assert!(from_result.is_ok());
 
 // Imperfect → Result (Success and Partial both become Ok, loss is discarded)
 let back: Result<i32, String> =
-    Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3)).into();
+    Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3, "fixed point")).into();
 assert_eq!(back, Ok(42));
 
 // Option → Imperfect (Some becomes Success, None becomes Failure(()))
@@ -144,26 +146,26 @@ use terni::{Imperfect, ConvergenceLoss};
 
 // unwrap_or: static default
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+    Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 let recovered = failed.unwrap_or(0);
 assert!(recovered.is_partial());  // never Success
 assert_eq!(recovered.ok(), Some(0));
-assert_eq!(recovered.loss().steps(), 5);  // cost survives
+assert_eq!(recovered.loss().steps_under("fixed point"), Some(5));  // cost survives
 
 // recover: full control
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(3));
+    Imperfect::Failure("gone".into(), ConvergenceLoss::new(3, "fixed point"));
 let recovered = failed.recover(|_e| Imperfect::Success(42));
 assert!(recovered.is_partial());  // recovery from Failure → always Partial
 assert_eq!(recovered.ok(), Some(42));
-assert_eq!(recovered.loss().steps(), 3);
+assert_eq!(recovered.loss().steps_under("fixed point"), Some(3));
 
 // err_with_loss: extract both error and accumulated loss
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(7));
+    Imperfect::Failure("gone".into(), ConvergenceLoss::new(7, "fixed point"));
 let (error, loss) = failed.err_with_loss().unwrap();
 assert_eq!(error, "gone");
-assert_eq!(loss.steps(), 7);
+assert_eq!(loss.steps_under("fixed point"), Some(7));
 ```
 
 ## Case study: prism-core
@@ -201,5 +203,35 @@ Key decisions in the migration:
 3. **Gradual.** The `Beam` trait's `tick` primitive still pattern-matches on `Imperfect` variants directly — because it needs to destructure the inner values to build new beam structs. The refactor targeted constructors and leaf code, not the pipeline primitive.
 
 Total diff: 6 files changed, 27 insertions, 27 deletions. All 182 tests pass unchanged.
+
+## 0.7 → 0.8: the loss carries its ruler
+
+terni 0.8 is a breaking release (standing order 002: no number without its ruler; no number as a gate). What changed, and what to write instead:
+
+| 0.7 | 0.8 | Why |
+|---|---|---|
+| `impl Loss for usize / u64 / f64` | removed: `Readings<V, R>` | a bare number hides its ruler, and `combine` as `+` nets readings taken under different rulers |
+| `impl Loss for Vec / HashSet / BTreeSet / String` | removed: `Located<C>` (`Located::new(items)`, `.items()`, `From<C>`) | their `total()` was their `zero()`: a total loss read as no loss |
+| `ConvergenceLoss::new(steps)`, `.steps()` | `ConvergenceLoss::new(steps, criterion)`, `.steps_under(criterion) -> Option<usize>`, `.readings()` | the criterion is the ruler; `combine` keeps every reading |
+| `RoutingLoss::new(entropy, gap)`, `.entropy()`, `.runner_up_gap()` | `RoutingLoss::new(entropy, gap, source)`, `.entropy_under(source)`, `.runner_up_gap_under(source)`, `.readings()` | the distribution's source is the ruler |
+| `ApertureLoss::dark_dims() -> &[usize]`, `.aperture() -> f64` | `.dark_dims_under(total_dims) -> Option<Vec<usize>>`, `.total_dims()`, `.aperture() -> Option<f64>` | `total_dims` is the ruler; the fraction is derived from the union, `None` across counts, never maxed |
+| `Metric::distance_to -> Self` | `type Value; type Ruler; distance_to -> Measured<Value, Ruler>` | a distance names its ruler |
+
+`combine` is a union everywhere: two readings under one ruler stay two readings. Where 0.7 code read a max or a sum out of the loss, ask for it by name under one ruler (`steps_under`, `sum_under`, `entropy_under`); it is `None` when the readings mix rulers. `Success` / `Partial` / `Failure`, `eh`, `recover`, `Eh`, `Measurement::accumulate`, `join_with` and `fractal::join` are otherwise unchanged.
+
+```rust
+use terni::{Imperfect, Located, Loss, Readings};
+
+// 0.7: Imperfect<i32, String, f64> = Imperfect::Partial(1, 0.25)
+let a: Imperfect<i32, String, Readings<f64, &str>> =
+    Imperfect::Partial(1, Readings::one(0.25, "L1 mass"));
+
+// 0.7: Imperfect<i32, String, Vec<String>> = Imperfect::Partial(1, vec![..])
+let b: Imperfect<i32, String, Located<Vec<String>>> =
+    Imperfect::Partial(1, Located::new(vec!["dim 3 dark".into()]));
+
+assert!(!a.loss().is_zero() && !b.loss().is_zero());
+assert!(!Located::<Vec<String>>::total().is_zero());
+```
 
 [Back to README](../README.md) · [Loss types →](loss-types.md)

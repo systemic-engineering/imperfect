@@ -19,10 +19,14 @@
 //! Collapsing that into `Ok` or `Err` destroys the information about what
 //! was lost.
 //!
-//! [`Loss`] is the trait that measures what didn't survive. Each domain
-//! carries its own loss type: [`ConvergenceLoss`] for iterative refinement,
-//! [`ApertureLoss`] for partial observation, [`RoutingLoss`] for decision
-//! uncertainty.
+//! [`Loss`] is the trait that measures what didn't survive. A loss never
+//! carries a bare number: a number is a reading under its ruler
+//! ([`Readings`]), and a list of what was lost is [`Located`], whose total
+//! is "everything", never the empty list. Losses are joined (`combine` is a
+//! union), never netted. Each domain carries its own loss type:
+//! [`ConvergenceLoss`] for iterative refinement (under its criterion),
+//! [`ApertureLoss`] for partial observation (under its dimension count),
+//! [`RoutingLoss`] for decision uncertainty (under its distribution's source).
 //!
 //! ## Constructors
 //!
@@ -31,15 +35,15 @@
 //!
 //! // The four ways to construct an Imperfect:
 //! let perfect: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
-//! let lossy: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss::new(3));
-//! let failed: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0));
-//! let failed_with_cost: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+//! let lossy: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+//! let failed: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0, "fixed point"));
+//! let failed_with_cost: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 //!
 //! assert!(perfect.is_ok());
 //! assert!(lossy.is_partial());
 //! assert!(failed.is_err());
 //! // Failure carries accumulated loss — the cost of getting here:
-//! assert_eq!(failed_with_cost.loss().steps(), 5);
+//! assert_eq!(failed_with_cost.loss().steps_under("fixed point"), Some(5));
 //! ```
 //!
 //! ## The Terni-Functor
@@ -58,7 +62,7 @@
 //!
 //! let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
 //!     .eh(|x| Imperfect::Success(x * 2))
-//!     .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3)));
+//!     .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point")));
 //!
 //! assert!(result.is_partial());
 //! assert_eq!(result.ok(), Some(3));
@@ -72,12 +76,12 @@
 //! // Recovery from failure always produces Partial — the failure happened,
 //! // and that cost is carried forward.
 //! let failed: Imperfect<i32, String, ConvergenceLoss> =
-//!     Imperfect::Failure("gone".into(), ConvergenceLoss::new(3));
+//!     Imperfect::Failure("gone".into(), ConvergenceLoss::new(3, "fixed point"));
 //!
 //! let recovered = failed.recover(|_e| Imperfect::Success(0));
 //!
 //! assert!(recovered.is_partial());  // never Success — the failure was real
-//! assert_eq!(recovered.loss().steps(), 3);  // cost survives
+//! assert_eq!(recovered.loss().steps_under("fixed point"), Some(3));  // cost survives
 //! assert_eq!(recovered.ok(), Some(0));
 //! ```
 //!
@@ -88,7 +92,7 @@
 //!
 //! let mut eh = Eh::new();
 //! let a = eh.imp(Imperfect::<i32, String, ConvergenceLoss>::Success(1)).unwrap();
-//! let b = eh.imp(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5))).unwrap();
+//! let b = eh.imp(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
 //! let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(b);
 //!
 //! assert!(result.is_partial());
@@ -107,6 +111,9 @@ pub use precedence::{join_with, Outranks, Precedence};
 #[cfg(feature = "fractal")]
 pub mod fractal;
 
+pub mod ruler;
+pub use ruler::{Items, Located, Measured, Readings};
+
 pub mod transparency;
 pub use transparency::{verdict_union, Diagnostic, OpacityMap, PropertyVerdict, Transparency};
 
@@ -114,6 +121,18 @@ pub use transparency::{verdict_union, Diagnostic, OpacityMap, PropertyVerdict, T
 ///
 /// Loss forms a monoid: `zero()` is the identity element, `combine` is
 /// associative, and `total()` is the absorbing element (annihilator).
+///
+/// The laws every impl keeps (`tests/loss_laws.rs` runs them on every impl
+/// in this crate, and fails on an impl it does not list):
+///
+/// - **`total()` is never zero.** `!L::total().is_zero()`: a total loss never
+///   reads as no loss.
+/// - **No number without its ruler.** A value in a loss names the ruler it
+///   was taken under ([`Readings`], [`Measured`]); terni ships no `Loss` for
+///   a bare `usize`, `u64` or `f64`.
+/// - **Joined, never netted.** `combine` keeps what both sides lost (a
+///   union). It never adds two values, not even under one ruler: a sum
+///   under one ruler is an explicit, derived read ([`Readings::sum_under`]).
 pub trait Loss: Clone + Default {
     /// The identity: no loss occurred. `combine(zero(), x) == x`.
     fn zero() -> Self;
@@ -129,42 +148,53 @@ pub trait Loss: Clone + Default {
     fn combine(self, other: Self) -> Self;
 }
 
-/// A `Loss` with metric properties.
+/// A `Loss` with metric properties, whose distances name their ruler.
 ///
 /// Where `Loss` is a monoid (associative accumulation with identity), `Metric`
 /// is the stronger structure required by Connes' bounded-commutator condition
 /// on spectral triples: the residual `‖[D, a]‖` must be a norm-like quantity,
 /// not merely a monoid element.
 ///
-/// A `Metric` is a `Loss` that additionally satisfies:
+/// A distance is a number, and a number names its ruler (standing order
+/// 002, rule 1): [`distance_to`](Metric::distance_to) returns a
+/// [`Measured`] value under [`Ruler`](Metric::Ruler), never a bare number
+/// and never a loss. The ruler is the inner product or comparison the
+/// distance was taken in, its zero band, and who chose them.
+///
+/// A `Metric` additionally satisfies:
 ///
 /// - **Non-negativity** — `is_non_negative()` returns true for every inhabitant
 ///   the type admits. The trait provides a method (not just a law) so impls
 ///   can certify the invariant at run time.
-/// - **Symmetry** — `a.distance_to(b) == b.distance_to(a)` for all a, b.
-/// - **Triangle inequality** — `a.triangle(b, c)` returns true iff
-///   `a.distance_to(c) <= a.distance_to(b).combine(b.distance_to(c))`,
-///   where the right-hand side uses the `Loss::combine` accumulation as the
-///   metric-additive operation.
+/// - **Symmetry** — `a.distance_to(b) == b.distance_to(a)` for all a, b,
+///   value and ruler.
+/// - **Triangle inequality** — `a.triangle(b, c)` returns true iff the three
+///   distances are under one ruler and `d(a, c) <= d(a, b) + d(b, c)` under
+///   it. Distances under different rulers are not comparable: the triangle
+///   does not hold for them.
 ///
-/// Stringly Loss impls (collection-of-events losses such as `String` or
-/// `Vec<_>`) deliberately do NOT implement `Metric` — they fail symmetry.
-/// Downstream code requiring a metric carrier (e.g. `Transport::Holonomy`
-/// in `prism-core::bundle`) must use a numeric loss such as `ScalarLoss`.
+/// Located losses ([`Located`]) and [`Readings`] do not implement `Metric`:
+/// their `combine` is a union, not a metric addition. A carrier that needs a
+/// distance (a holonomy, a transport) implements `Metric` on its own type and
+/// names the ruler; nothing here recommends a numeric loss.
 pub trait Metric: Loss {
+    /// The type of a distance's value.
+    type Value;
+
+    /// The identity of the ruler a distance is taken under.
+    type Ruler;
+
     /// Whether this value satisfies the non-negativity invariant of a metric.
-    /// Numeric impls return true for all in-range inhabitants. Used by
-    /// property tests, not by the propagation machinery.
+    /// Used by property tests, not by the propagation machinery.
     fn is_non_negative(&self) -> bool;
 
-    /// The metric distance between `self` and `other`.
+    /// The metric distance between `self` and `other`, under its ruler.
     ///
     /// Must be symmetric: `a.distance_to(b) == b.distance_to(a)`.
-    /// Must satisfy `a.distance_to(a).is_zero()`.
-    fn distance_to(&self, other: &Self) -> Self;
+    fn distance_to(&self, other: &Self) -> Measured<Self::Value, Self::Ruler>;
 
-    /// Whether the triangle inequality holds for the triple `(self, b, c)`:
-    /// `self.distance_to(c) <= self.distance_to(b).combine(b.distance_to(c))`.
+    /// Whether the triangle inequality holds for the triple `(self, b, c)`,
+    /// all three distances under one ruler.
     ///
     /// Returning a verdict (rather than panicking) lets property tests
     /// sample inhabitants and accumulate failures.
@@ -677,173 +707,19 @@ impl<T, L: Loss> From<Option<T>> for Imperfect<T, (), L> {
     }
 }
 
-// --- Standard library Loss implementations ---
+// --- Loss implementations ---
 //
-// These implementations cover common types that naturally form monoids under
-// `combine`. They fall into three categories:
+// Standing order 002: no number without its ruler (rule 1), no number as a
+// gate (rule 3). terni ships no bare numeric loss: `usize`, `u64` and `f64`
+// are not `Loss` (a count or a magnitude added across rulers is Beer's sum).
+// A number is a reading under its ruler ([`Readings`]); a list of what was
+// lost is a [`Located`] collection, whose `total()` is "everything", never
+// the empty collection.
 //
-// **Numeric losses** (`usize`, `u64`, `f64`): The simplest — just a count or
-// magnitude. `combine` is addition (saturating for integers, IEEE for floats).
-// `total()` is `MAX` / `INFINITY`, which acts as a proper absorbing element.
-//
-// **Collection losses** (`Vec<T>`, `HashSet<T>`, `BTreeSet<T>`, `String`):
-// Track *what* was lost, not just *how much*. `combine` appends or unions.
-//
-// > **Limitation**: Collections have no natural absorbing element. There is no
-// > `Vec` value `t` such that `x.combine(t) == t` for all `x`. `total()`
-// > returns the same as `zero()` (empty). The monoid identity and associativity
-// > laws hold, but the absorbing property of `total()` does not. If you need
-// > absorbing semantics, use a numeric loss type.
-//
-// **Tuple combinator** (`(A, B)`): Compose two loss dimensions independently.
-// Both components must be `Loss` types. `total()` absorbs correctly when both
-// components do.
+// **Tuple combinator** (`(A, B)`): compose two loss dimensions independently.
+// `total()` is `(A::total(), B::total())`, which absorbs because both do.
 
-use std::collections::{BTreeSet, HashSet};
-use std::hash::Hash;
-
-// --- Vec<T>: labeled loss — track WHAT was lost as a list of events ---
-
-impl<T: Clone> Loss for Vec<T> {
-    fn zero() -> Self {
-        Vec::new()
-    }
-
-    fn total() -> Self {
-        Vec::new()
-    }
-
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-
-    fn combine(mut self, other: Self) -> Self {
-        self.extend(other);
-        self
-    }
-}
-
-// --- HashSet<T>: unique losses — deduplicated loss tracking ---
-
-impl<T: Eq + Hash + Clone> Loss for HashSet<T> {
-    fn zero() -> Self {
-        HashSet::new()
-    }
-
-    fn total() -> Self {
-        HashSet::new()
-    }
-
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-
-    fn combine(mut self, other: Self) -> Self {
-        self.extend(other);
-        self
-    }
-}
-
-// --- BTreeSet<T>: ordered unique losses ---
-
-impl<T: Ord + Clone> Loss for BTreeSet<T> {
-    fn zero() -> Self {
-        BTreeSet::new()
-    }
-
-    fn total() -> Self {
-        BTreeSet::new()
-    }
-
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-
-    fn combine(mut self, other: Self) -> Self {
-        self.extend(other);
-        self
-    }
-}
-
-// --- String: human-readable loss log ---
-
-impl Loss for String {
-    fn zero() -> Self {
-        String::new()
-    }
-
-    fn total() -> Self {
-        String::new()
-    }
-
-    fn is_zero(&self) -> bool {
-        self.is_empty()
-    }
-
-    fn combine(mut self, other: Self) -> Self {
-        if !self.is_empty() && !other.is_empty() {
-            self.push_str("; ");
-        }
-        self.push_str(&other);
-        self
-    }
-}
-
-// --- Numeric losses: usize, u64, f64 ---
-
-impl Loss for usize {
-    fn zero() -> Self {
-        0
-    }
-
-    fn total() -> Self {
-        usize::MAX
-    }
-
-    fn is_zero(&self) -> bool {
-        *self == 0
-    }
-
-    fn combine(self, other: Self) -> Self {
-        self.saturating_add(other)
-    }
-}
-
-impl Loss for u64 {
-    fn zero() -> Self {
-        0
-    }
-
-    fn total() -> Self {
-        u64::MAX
-    }
-
-    fn is_zero(&self) -> bool {
-        *self == 0
-    }
-
-    fn combine(self, other: Self) -> Self {
-        self.saturating_add(other)
-    }
-}
-
-impl Loss for f64 {
-    fn zero() -> Self {
-        0.0
-    }
-
-    fn total() -> Self {
-        f64::INFINITY
-    }
-
-    fn is_zero(&self) -> bool {
-        *self == 0.0
-    }
-
-    fn combine(self, other: Self) -> Self {
-        self + other
-    }
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 // --- Tuple combinator: compose two independent loss dimensions ---
 
@@ -867,225 +743,282 @@ impl<A: Loss, B: Loss> Loss for (A, B) {
 
 // --- Domain-specific loss types ---
 
-/// Distance to crystal. Zero means crystallized. Combine takes the max
-/// (the furthest from crystal dominates).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Distance to crystal, under the criterion that says what "crystal" is.
+///
+/// Each reading is `(steps, criterion)`: how many steps remained, and the
+/// criterion (fixed point, a tolerance, a horizon, and who chose it) they
+/// were counted against. `combine` is the union of readings; it never adds
+/// or maxes steps. [`steps_under`](Self::steps_under) is the furthest from
+/// crystal under one criterion, `None` across criteria.
+///
+/// A reading of 0 steps is crystallized under its criterion: no loss
+/// (`is_zero()`), with the criterion kept. `total()` never crystallizes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ConvergenceLoss(usize);
+pub struct ConvergenceLoss(Readings<usize, String>);
 
 impl ConvergenceLoss {
-    /// Create a new ConvergenceLoss with the given number of steps from crystal.
-    pub fn new(steps: usize) -> Self {
-        ConvergenceLoss(steps)
+    /// `steps` from crystal, counted against `criterion`.
+    pub fn new(steps: usize, criterion: impl Into<String>) -> Self {
+        ConvergenceLoss(Readings::one(steps, criterion.into()))
     }
 
-    /// The number of steps remaining to reach crystal (convergence).
-    pub fn steps(&self) -> usize {
-        self.0
+    /// Every reading, `(steps, criterion)`, in the order taken.
+    pub fn readings(&self) -> &Readings<usize, String> {
+        &self.0
     }
-}
 
-impl Default for ConvergenceLoss {
-    fn default() -> Self {
-        Self::zero()
+    /// The furthest from crystal under `criterion`: the most steps of any
+    /// reading. `None` when a reading names another criterion, when there is
+    /// no reading, and for `total()`.
+    pub fn steps_under(&self, criterion: &str) -> Option<usize> {
+        if self.0.is_all() || self.0.iter().any(|(_, c)| c != criterion) {
+            return None;
+        }
+        self.0.iter().map(|(s, _)| *s).max()
     }
 }
 
 impl Loss for ConvergenceLoss {
     fn zero() -> Self {
-        ConvergenceLoss(0)
+        ConvergenceLoss(Readings::zero())
     }
 
     fn total() -> Self {
-        ConvergenceLoss(usize::MAX)
+        ConvergenceLoss(Readings::total())
     }
 
     fn is_zero(&self) -> bool {
-        self.0 == 0
+        !self.0.is_all() && self.0.iter().all(|(s, _)| *s == 0)
     }
 
     fn combine(self, other: Self) -> Self {
-        ConvergenceLoss(self.0.max(other.0))
+        ConvergenceLoss(self.0.combine(other.0))
     }
 }
 
 impl std::fmt::Display for ConvergenceLoss {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} steps from crystal", self.0)
+        if self.0.is_all() {
+            return write!(f, "never crystallizes, under any criterion");
+        }
+        let mut sep = "";
+        for (steps, criterion) in self.0.iter() {
+            write!(f, "{sep}{steps} steps from crystal under {criterion}")?;
+            sep = "; ";
+        }
+        Ok(())
     }
 }
 
-/// Which dimensions were dark during observation. Zero means all observed.
-/// Combine takes the union of dark dims. Total is represented by aperture = 1.0.
-#[derive(Clone, Debug, PartialEq)]
+/// Which dimensions were dark during observation, under the dimension count
+/// they were observed in.
+///
+/// The ruler is `total_dims`: dimension 3 of a 5-dimensional observation and
+/// dimension 3 of a 10-dimensional one are not the same dimension. `combine`
+/// unites the dark dimensions under each count and keeps counts apart.
+/// [`aperture`](Self::aperture) is derived from the union, never stored and
+/// never maxed across counts: `None` when the counts are mixed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ApertureLoss {
-    dark_dims: Vec<usize>,
-    aperture: f64,
+    dark: BTreeMap<usize, BTreeSet<usize>>,
+    all: bool,
 }
 
 impl ApertureLoss {
-    /// Create a new ApertureLoss from dark dimensions and total dimension count.
-    /// `aperture` is the fraction of dimensions that were dark (0.0 to 1.0).
+    /// `dark_dims` were unobserved, out of `total_dims` dimensions.
     pub fn new(dark_dims: Vec<usize>, total_dims: usize) -> Self {
-        let aperture = if total_dims == 0 {
-            0.0
-        } else {
-            dark_dims.len() as f64 / total_dims as f64
-        };
         ApertureLoss {
-            dark_dims,
-            aperture,
+            dark: BTreeMap::from([(total_dims, dark_dims.into_iter().collect())]),
+            all: false,
         }
     }
 
-    /// Which dimension indices were dark (unobserved).
-    pub fn dark_dims(&self) -> &[usize] {
-        &self.dark_dims
+    /// The dimension counts (rulers) the observations were taken under.
+    pub fn total_dims(&self) -> Vec<usize> {
+        self.dark.keys().copied().collect()
     }
 
-    /// Fraction of dimensions that were dark (0.0 to 1.0).
-    pub fn aperture(&self) -> f64 {
-        self.aperture
+    /// The dark dimensions observed under `total_dims`, sorted; `None` if no
+    /// observation was taken under that count.
+    pub fn dark_dims_under(&self, total_dims: usize) -> Option<Vec<usize>> {
+        self.dark
+            .get(&total_dims)
+            .map(|d| d.iter().copied().collect())
     }
-}
 
-impl Default for ApertureLoss {
-    fn default() -> Self {
-        Self::zero()
+    /// The fraction of dimensions that were dark, derived from the union.
+    ///
+    /// `Some(1.0)` for `total()` (everything dark), `Some(0.0)` when nothing
+    /// was observed dark under no count, `Some(dark / total_dims)` under one
+    /// count, and `None` when observations under different counts are mixed.
+    pub fn aperture(&self) -> Option<f64> {
+        if self.all {
+            return Some(1.0);
+        }
+        let mut counts = self.dark.iter();
+        match (counts.next(), counts.next()) {
+            (None, _) => Some(0.0),
+            (Some((0, _)), None) => Some(0.0),
+            (Some((total, dark)), None) => Some(dark.len() as f64 / *total as f64),
+            (Some(_), Some(_)) => None,
+        }
+    }
+
+    /// Whether everything was dark, observed or not.
+    pub fn is_all(&self) -> bool {
+        self.all
     }
 }
 
 impl Loss for ApertureLoss {
     fn zero() -> Self {
-        ApertureLoss {
-            dark_dims: vec![],
-            aperture: 0.0,
-        }
+        ApertureLoss::default()
     }
 
     fn total() -> Self {
         ApertureLoss {
-            dark_dims: vec![],
-            aperture: 1.0,
+            dark: BTreeMap::new(),
+            all: true,
         }
     }
 
     fn is_zero(&self) -> bool {
-        self.dark_dims.is_empty() && self.aperture == 0.0
+        !self.all && self.dark.values().all(BTreeSet::is_empty)
     }
 
-    fn combine(self, other: Self) -> Self {
-        let mut dims = self.dark_dims;
-        for d in other.dark_dims {
-            if !dims.contains(&d) {
-                dims.push(d);
-            }
+    fn combine(mut self, other: Self) -> Self {
+        if self.all || other.all {
+            return Self::total();
         }
-        dims.sort();
-        let aperture = self.aperture.max(other.aperture);
-        ApertureLoss {
-            dark_dims: dims,
-            aperture,
+        for (total, dims) in other.dark {
+            self.dark.entry(total).or_default().extend(dims);
         }
+        self
     }
 }
 
 impl std::fmt::Display for ApertureLoss {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:.1}% dark (dims: {:?})",
-            self.aperture * 100.0,
-            self.dark_dims
-        )
+        if self.all {
+            return write!(f, "all dark");
+        }
+        let mut sep = "";
+        for (total, dims) in &self.dark {
+            write!(f, "{sep}{} of {total} dark (dims: {:?})", dims.len(), dims)?;
+            sep = "; ";
+        }
+        Ok(())
     }
 }
 
-/// Decision uncertainty at a routing point. Zero means one model at 100%.
-/// Combine takes max entropy (most uncertain dominates).
-#[derive(Clone, Debug, PartialEq)]
+/// One routing decision's uncertainty.
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct RoutingLoss {
-    entropy: f64,
-    runner_up_gap: f64,
+pub struct Route {
+    /// Shannon entropy of the routing distribution (bits).
+    pub entropy: f64,
+    /// Probability gap between top pick and runner-up (0.0 to 1.0).
+    pub runner_up_gap: f64,
 }
 
+/// Decision uncertainty at a routing point, under the distribution's source.
+///
+/// Each reading is a [`Route`] under the source of the distribution it was
+/// read from (the router, its version, who chose it). `combine` is the union
+/// of readings. The most uncertain under one source is derived on request
+/// ([`entropy_under`](Self::entropy_under),
+/// [`runner_up_gap_under`](Self::runner_up_gap_under)), `None` across
+/// sources. A reading of one model at 100% (entropy 0, gap 1) is no loss.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RoutingLoss(Readings<Route, String>);
+
 impl RoutingLoss {
-    /// Create a new RoutingLoss.
+    /// A routing reading from the distribution `source`.
     /// - `entropy`: Shannon entropy of the routing distribution (bits).
     /// - `runner_up_gap`: probability gap between top pick and runner-up (0.0 to 1.0).
-    pub fn new(entropy: f64, runner_up_gap: f64) -> Self {
+    pub fn new(entropy: f64, runner_up_gap: f64, source: impl Into<String>) -> Self {
         debug_assert!(entropy >= 0.0, "entropy must be non-negative");
         debug_assert!(
             (0.0..=1.0).contains(&runner_up_gap),
             "runner_up_gap must be in [0.0, 1.0]"
         );
-        RoutingLoss {
-            entropy,
-            runner_up_gap,
+        RoutingLoss(Readings::one(
+            Route {
+                entropy,
+                runner_up_gap,
+            },
+            source.into(),
+        ))
+    }
+
+    /// Every reading, `(route, source)`, in the order taken.
+    pub fn readings(&self) -> &Readings<Route, String> {
+        &self.0
+    }
+
+    fn under(&self, source: &str) -> Option<impl Iterator<Item = &Route>> {
+        if self.0.is_all() || self.0.is_empty() || self.0.iter().any(|(_, s)| s != source) {
+            return None;
         }
+        Some(self.0.iter().map(|(r, _)| r))
     }
 
-    /// Shannon entropy of the routing distribution (bits).
-    pub fn entropy(&self) -> f64 {
-        self.entropy
+    /// The highest entropy under `source`; `None` across sources, with no
+    /// reading, and for `total()`.
+    pub fn entropy_under(&self, source: &str) -> Option<f64> {
+        self.under(source)?.map(|r| r.entropy).reduce(f64::max)
     }
 
-    /// Probability gap between top pick and runner-up (0.0 to 1.0).
-    pub fn runner_up_gap(&self) -> f64 {
-        self.runner_up_gap
-    }
-}
-
-impl Default for RoutingLoss {
-    fn default() -> Self {
-        Self::zero()
+    /// The smallest runner-up gap under `source`; `None` across sources,
+    /// with no reading, and for `total()`.
+    pub fn runner_up_gap_under(&self, source: &str) -> Option<f64> {
+        self.under(source)?
+            .map(|r| r.runner_up_gap)
+            .reduce(f64::min)
     }
 }
 
 impl Loss for RoutingLoss {
     fn zero() -> Self {
-        RoutingLoss {
-            entropy: 0.0,
-            runner_up_gap: 1.0,
-        }
+        RoutingLoss(Readings::zero())
     }
 
     fn total() -> Self {
-        RoutingLoss {
-            entropy: f64::INFINITY,
-            runner_up_gap: 0.0,
-        }
+        RoutingLoss(Readings::total())
     }
 
     fn is_zero(&self) -> bool {
-        self.entropy == 0.0 && self.runner_up_gap == 1.0
+        !self.0.is_all()
+            && self
+                .0
+                .iter()
+                .all(|(r, _)| r.entropy == 0.0 && r.runner_up_gap == 1.0)
     }
 
     fn combine(self, other: Self) -> Self {
-        if self.entropy >= other.entropy {
-            RoutingLoss {
-                entropy: self.entropy,
-                runner_up_gap: self.runner_up_gap.min(other.runner_up_gap),
-            }
-        } else {
-            RoutingLoss {
-                entropy: other.entropy,
-                runner_up_gap: self.runner_up_gap.min(other.runner_up_gap),
-            }
-        }
+        RoutingLoss(self.0.combine(other.0))
     }
 }
 
 impl std::fmt::Display for RoutingLoss {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:.4} bits entropy, {:.1}% gap",
-            self.entropy,
-            self.runner_up_gap * 100.0
-        )
+        if self.0.is_all() {
+            return write!(f, "undecidable, under any source");
+        }
+        let mut sep = "";
+        for (r, source) in self.0.iter() {
+            write!(
+                f,
+                "{sep}{:.4} bits entropy, {:.1}% gap under {source}",
+                r.entropy,
+                r.runner_up_gap * 100.0
+            )?;
+            sep = "; ";
+        }
+        Ok(())
     }
 }
 
@@ -1156,6 +1089,13 @@ mod tests {
     use super::*;
     use std::collections::{BTreeSet, HashSet};
 
+    /// Readings under "fixed point", joined in order.
+    fn conv(steps: &[usize]) -> ConvergenceLoss {
+        steps.iter().fold(ConvergenceLoss::zero(), |acc, &n| {
+            acc.combine(ConvergenceLoss::new(n, "fixed point"))
+        })
+    }
+
     fn double_u32(v: u32) -> u32 {
         v * 2
     }
@@ -1179,7 +1119,7 @@ mod tests {
     #[test]
     fn measurement_measured_is_partial() {
         let m: Measurement<MeasureError, ConvergenceLoss> =
-            Measurement::measured(ConvergenceLoss::new(5));
+            Measurement::measured(ConvergenceLoss::new(5, "fixed point"));
         assert!(m.is_dirty());
         assert!(!m.is_settled());
     }
@@ -1202,7 +1142,7 @@ mod tests {
     fn measurement_accumulate_one_dirty() {
         let a: Measurement<MeasureError, ConvergenceLoss> = Measurement::settled();
         let b: Measurement<MeasureError, ConvergenceLoss> =
-            Measurement::measured(ConvergenceLoss::new(3));
+            Measurement::measured(ConvergenceLoss::new(3, "fixed point"));
         let result = a.accumulate(b);
         assert!(result.is_dirty());
     }
@@ -1210,20 +1150,22 @@ mod tests {
     #[test]
     fn measurement_accumulate_both_dirty_combines_loss() {
         let a: Measurement<MeasureError, ConvergenceLoss> =
-            Measurement::measured(ConvergenceLoss::new(3));
+            Measurement::measured(ConvergenceLoss::new(3, "fixed point"));
         let b: Measurement<MeasureError, ConvergenceLoss> =
-            Measurement::measured(ConvergenceLoss::new(5));
+            Measurement::measured(ConvergenceLoss::new(5, "fixed point"));
         let result = a.accumulate(b);
         assert!(result.is_dirty());
         // ConvergenceLoss::combine takes max (furthest from crystal)
-        assert_eq!(result.loss().steps(), 5);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     #[test]
     fn measurement_failure_propagates() {
         let a: Measurement<MeasureError, ConvergenceLoss> = Measurement::settled();
-        let b: Measurement<MeasureError, ConvergenceLoss> =
-            Measurement::failed(MeasureError::Disconnected, ConvergenceLoss::new(1));
+        let b: Measurement<MeasureError, ConvergenceLoss> = Measurement::failed(
+            MeasureError::Disconnected,
+            ConvergenceLoss::new(1, "fixed point"),
+        );
         let result = a.accumulate(b);
         assert!(result.is_err());
     }
@@ -1231,17 +1173,21 @@ mod tests {
     // --- accumulate never drops loss across a Failure ---
     //
     // Order is `self` then `other`: `self_loss.combine(other_loss)`, the same
-    // order the Partial+Partial arm uses. Vec<String> appends, so the order is
-    // visible in the result.
+    // order the Partial+Partial arm uses. A located Vec appends, so the order
+    // is visible in the result.
 
-    fn vloss(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| s.to_string()).collect()
+    type VLoss = Located<Vec<String>>;
+
+    fn vloss(xs: &[&str]) -> VLoss {
+        Located::new(xs.iter().map(|s| s.to_string()).collect())
     }
+
+    type Counted = Readings<u64, &'static str>;
 
     #[test]
     fn measurement_accumulate_partial_then_failure_keeps_both_losses() {
-        let a: Measurement<MeasureError, Vec<String>> = Measurement::measured(vloss(&["l1"]));
-        let b: Measurement<MeasureError, Vec<String>> =
+        let a: Measurement<MeasureError, VLoss> = Measurement::measured(vloss(&["l1"]));
+        let b: Measurement<MeasureError, VLoss> =
             Measurement::failed(MeasureError::Disconnected, vloss(&["l2"]));
         assert_eq!(
             a.accumulate(b),
@@ -1251,9 +1197,9 @@ mod tests {
 
     #[test]
     fn measurement_accumulate_failure_then_partial_keeps_both_losses() {
-        let a: Measurement<MeasureError, Vec<String>> =
+        let a: Measurement<MeasureError, VLoss> =
             Measurement::failed(MeasureError::Disconnected, vloss(&["l2"]));
-        let b: Measurement<MeasureError, Vec<String>> = Measurement::measured(vloss(&["l1"]));
+        let b: Measurement<MeasureError, VLoss> = Measurement::measured(vloss(&["l1"]));
         assert_eq!(
             a.accumulate(b),
             Imperfect::Failure(MeasureError::Disconnected, vloss(&["l2", "l1"]))
@@ -1262,8 +1208,8 @@ mod tests {
 
     #[test]
     fn measurement_accumulate_failure_failure_first_error_wins_losses_combine() {
-        let a: Measurement<&str, Vec<String>> = Measurement::failed("first", vloss(&["l1"]));
-        let b: Measurement<&str, Vec<String>> = Measurement::failed("second", vloss(&["l2"]));
+        let a: Measurement<&str, VLoss> = Measurement::failed("first", vloss(&["l1"]));
+        let b: Measurement<&str, VLoss> = Measurement::failed("second", vloss(&["l2"]));
         assert_eq!(
             a.accumulate(b),
             Imperfect::Failure("first", vloss(&["l1", "l2"]))
@@ -1272,29 +1218,29 @@ mod tests {
 
     #[test]
     fn measurement_accumulate_failure_settled_keeps_loss_either_order() {
-        let f = || -> Measurement<&str, Vec<String>> { Measurement::failed("e", vloss(&["l"])) };
-        let s = || -> Measurement<&str, Vec<String>> { Measurement::settled() };
+        let f = || -> Measurement<&str, VLoss> { Measurement::failed("e", vloss(&["l"])) };
+        let s = || -> Measurement<&str, VLoss> { Measurement::settled() };
         assert_eq!(f().accumulate(s()), Imperfect::Failure("e", vloss(&["l"])));
         assert_eq!(s().accumulate(f()), Imperfect::Failure("e", vloss(&["l"])));
     }
 
     #[test]
     fn measurement_accumulate_failure_total_stays_absorbing() {
-        let p: Measurement<&str, u64> = Measurement::measured(7);
-        let f: Measurement<&str, u64> = Measurement::failed("e", u64::total());
+        let p: Measurement<&str, Counted> = Measurement::measured(Readings::one(7, "count"));
+        let f: Measurement<&str, Counted> = Measurement::failed("e", Counted::total());
         assert_eq!(
             p.clone().accumulate(f.clone()),
-            Imperfect::Failure("e", u64::MAX)
+            Imperfect::Failure("e", Counted::total())
         );
-        assert_eq!(f.accumulate(p), Imperfect::Failure("e", u64::MAX));
+        assert_eq!(f.accumulate(p), Imperfect::Failure("e", Counted::total()));
 
-        let p: Measurement<&str, u64> = Measurement::measured(u64::total());
-        let f: Measurement<&str, u64> = Measurement::failed("e", 3);
+        let p: Measurement<&str, Counted> = Measurement::measured(Counted::total());
+        let f: Measurement<&str, Counted> = Measurement::failed("e", Readings::one(3, "count"));
         assert_eq!(
             p.clone().accumulate(f.clone()),
-            Imperfect::Failure("e", u64::MAX)
+            Imperfect::Failure("e", Counted::total())
         );
-        assert_eq!(f.accumulate(p), Imperfect::Failure("e", u64::MAX));
+        assert_eq!(f.accumulate(p), Imperfect::Failure("e", Counted::total()));
     }
 
     /// Property: for every pair of losses and every case pairing that
@@ -1322,20 +1268,33 @@ mod tests {
 
     #[test]
     fn measurement_accumulate_keeps_loss_across_loss_impls() {
-        accumulate_keeps_loss_law::<u64>(&[0, 1, 5, u64::total()]);
-        accumulate_keeps_loss_law::<usize>(&[0, 2, usize::total()]);
-        accumulate_keeps_loss_law::<Vec<String>>(&[vec![], vloss(&["x"]), vloss(&["y", "z"])]);
-        accumulate_keeps_loss_law::<String>(&[String::new(), "a".into(), "bc".into()]);
+        accumulate_keeps_loss_law::<Counted>(&[
+            Counted::zero(),
+            Readings::one(1, "count"),
+            Readings::one(5, "other"),
+            Counted::total(),
+        ]);
+        accumulate_keeps_loss_law::<VLoss>(&[
+            VLoss::zero(),
+            vloss(&["x"]),
+            vloss(&["y", "z"]),
+            VLoss::total(),
+        ]);
+        accumulate_keeps_loss_law::<Located<String>>(&[
+            Located::zero(),
+            Located::new("a".into()),
+            Located::new("bc".into()),
+        ]);
         accumulate_keeps_loss_law::<ConvergenceLoss>(&[
             ConvergenceLoss::zero(),
-            ConvergenceLoss::new(3),
-            ConvergenceLoss::new(9),
+            ConvergenceLoss::new(3, "fixed point"),
+            ConvergenceLoss::new(9, "fixed point"),
             ConvergenceLoss::total(),
         ]);
-        accumulate_keeps_loss_law::<(u64, Vec<String>)>(&[
-            (0, vec![]),
-            (1, vloss(&["x"])),
-            (u64::total(), vloss(&["y"])),
+        accumulate_keeps_loss_law::<(Counted, VLoss)>(&[
+            (Counted::zero(), VLoss::zero()),
+            (Readings::one(1, "count"), vloss(&["x"])),
+            (Counted::total(), vloss(&["y"])),
         ]);
     }
 
@@ -1352,7 +1311,7 @@ mod tests {
     #[test]
     fn partial_is_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3));
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         assert!(i.is_ok());
         assert!(i.is_partial());
         assert!(!i.is_err());
@@ -1361,7 +1320,7 @@ mod tests {
     #[test]
     fn err_is_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert!(!i.is_ok());
         assert!(!i.is_partial());
         assert!(i.is_err());
@@ -1376,21 +1335,21 @@ mod tests {
     #[test]
     fn partial_ok_returns_value() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1));
+            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
         assert_eq!(i.ok(), Some(42));
     }
 
     #[test]
     fn err_ok_returns_none() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(i.ok(), None);
     }
 
     #[test]
     fn err_returns_error() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(i.err(), Some("oops".into()));
     }
 
@@ -1409,15 +1368,15 @@ mod tests {
     #[test]
     fn loss_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3));
-        assert_eq!(i.loss().steps(), 3);
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+        assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
 
     #[test]
     fn loss_err_carries_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(7));
-        assert_eq!(i.loss().steps(), 7);
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(7, "fixed point"));
+        assert_eq!(i.loss().steps_under("fixed point"), Some(7));
     }
 
     #[test]
@@ -1430,7 +1389,7 @@ mod tests {
     #[test]
     fn as_ref_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1));
+            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
         let r = i.as_ref();
         assert!(r.is_partial());
         assert_eq!(r.ok(), Some(&42));
@@ -1439,7 +1398,7 @@ mod tests {
     #[test]
     fn as_ref_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let r = i.as_ref();
         assert_eq!(r.err(), Some(&"oops".to_string()));
     }
@@ -1454,7 +1413,7 @@ mod tests {
     #[test]
     fn map_partial_preserves_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(2));
+            Imperfect::Partial(42, ConvergenceLoss::new(2, "fixed point"));
         let m = i.map(double_u32);
         assert!(m.is_partial());
         assert_eq!(m.ok(), Some(84));
@@ -1463,7 +1422,7 @@ mod tests {
     #[test]
     fn map_err_is_noop() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let m = i.map(double_u32);
         assert!(m.is_err());
     }
@@ -1471,7 +1430,7 @@ mod tests {
     #[test]
     fn map_err_transforms_error() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let m = i.map_err(|e| e.len());
         assert_eq!(m.err(), Some(4));
     }
@@ -1486,10 +1445,10 @@ mod tests {
     #[test]
     fn map_err_partial_passes_through() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3));
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         let m = i.map_err(|_e| 99usize);
         assert!(m.is_partial());
-        assert_eq!(m.loss().steps(), 3);
+        assert_eq!(m.loss().steps_under("fixed point"), Some(3));
         assert_eq!(m.ok(), Some(42));
     }
 
@@ -1512,27 +1471,27 @@ mod tests {
     #[test]
     fn partial_eq_partial_equal() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1));
+            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1));
+            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
         assert_eq!(a, b);
     }
 
     #[test]
     fn partial_eq_partial_not_equal_value() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1));
+            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(6, ConvergenceLoss::new(1));
+            Imperfect::Partial(6, ConvergenceLoss::new(1, "fixed point"));
         assert_ne!(a, b);
     }
 
     #[test]
     fn partial_eq_failure_equal() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss(0));
+            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss(0));
+            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(a, b);
     }
 
@@ -1540,7 +1499,7 @@ mod tests {
     fn partial_eq_different_variants_not_equal() {
         let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss(0));
+            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_ne!(a, b);
     }
 
@@ -1558,10 +1517,10 @@ mod tests {
     fn compose_ok_partial() {
         let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(3));
+            Imperfect::Partial(2, ConvergenceLoss::new(3, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_partial());
-        assert_eq!(c.loss().steps(), 3);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(3));
         assert_eq!(c.ok(), Some(2));
     }
 
@@ -1569,7 +1528,7 @@ mod tests {
     fn compose_ok_err() {
         let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss(0));
+            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
     }
@@ -1577,33 +1536,33 @@ mod tests {
     #[test]
     fn compose_partial_ok_carries_loss() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3));
+            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
         let c = a.compose(b);
         assert!(c.is_partial());
-        assert_eq!(c.loss().steps(), 3);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(3));
         assert_eq!(c.ok(), Some(2));
     }
 
     #[test]
     fn compose_partial_partial_accumulates() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3));
+            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(5));
+            Imperfect::Partial(2, ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_partial());
         // ConvergenceLoss::combine takes max
-        assert_eq!(c.loss().steps(), 5);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(5));
         assert_eq!(c.ok(), Some(2));
     }
 
     #[test]
     fn compose_partial_err() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3));
+            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss(0));
+            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
     }
@@ -1611,7 +1570,7 @@ mod tests {
     #[test]
     fn compose_err_shortcircuits() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss(0));
+            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
         let c = a.compose(b);
         assert!(c.is_err());
@@ -1644,7 +1603,7 @@ mod tests {
     #[test]
     fn into_result_partial_keeps_value() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1));
+            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Ok(42));
     }
@@ -1652,7 +1611,7 @@ mod tests {
     #[test]
     fn into_result_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(0));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Err("oops".into()));
     }
@@ -1677,34 +1636,36 @@ mod tests {
     fn convergence_zero() {
         let l = ConvergenceLoss::zero();
         assert!(l.is_zero());
-        assert_eq!(l.steps(), 0);
+        assert!(l.readings().is_empty());
+        assert_eq!(l.steps_under("fixed point"), None);
     }
 
     #[test]
     fn convergence_total() {
         let l = ConvergenceLoss::total();
         assert!(!l.is_zero());
-        assert_eq!(l.steps(), usize::MAX);
+        assert_eq!(l.steps_under("fixed point"), None);
     }
 
     #[test]
     fn convergence_new() {
-        let l = ConvergenceLoss::new(5);
-        assert_eq!(l.steps(), 5);
+        let l = ConvergenceLoss::new(5, "fixed point");
+        assert_eq!(l.steps_under("fixed point"), Some(5));
         assert!(!l.is_zero());
     }
 
     #[test]
-    fn convergence_combine_takes_max() {
-        let a = ConvergenceLoss::new(3);
-        let b = ConvergenceLoss::new(7);
+    fn convergence_combine_keeps_both_furthest_derived() {
+        let a = ConvergenceLoss::new(3, "fixed point");
+        let b = ConvergenceLoss::new(7, "fixed point");
         let c = a.combine(b);
-        assert_eq!(c.steps(), 7);
+        assert_eq!(c.readings().len(), 2);
+        assert_eq!(c.steps_under("fixed point"), Some(7));
     }
 
     #[test]
     fn convergence_combine_zero_is_identity() {
-        let a = ConvergenceLoss::new(5);
+        let a = ConvergenceLoss::new(5, "fixed point");
         let b = a.clone().combine(ConvergenceLoss::zero());
         assert_eq!(a, b);
     }
@@ -1712,9 +1673,9 @@ mod tests {
     #[test]
     fn convergence_total_is_absorbing() {
         let t = ConvergenceLoss::total();
-        let x = ConvergenceLoss::new(42);
-        assert_eq!(t.clone().combine(x.clone()).steps(), usize::MAX);
-        assert_eq!(x.combine(t).steps(), usize::MAX);
+        let x = ConvergenceLoss::new(42, "fixed point");
+        assert_eq!(t.clone().combine(x.clone()), t);
+        assert_eq!(x.combine(t.clone()), t);
     }
 
     #[test]
@@ -1725,37 +1686,46 @@ mod tests {
 
     #[test]
     fn convergence_display() {
-        let l = ConvergenceLoss::new(3);
-        assert_eq!(format!("{}", l), "3 steps from crystal");
+        let l = ConvergenceLoss::new(3, "fixed point");
+        assert_eq!(format!("{}", l), "3 steps from crystal under fixed point");
+        let two = l.combine(ConvergenceLoss::new(1, "delta < 1e-9"));
+        assert_eq!(
+            format!("{}", two),
+            "3 steps from crystal under fixed point; 1 steps from crystal under delta < 1e-9"
+        );
+        assert_eq!(
+            format!("{}", ConvergenceLoss::total()),
+            "never crystallizes, under any criterion"
+        );
     }
 
     #[test]
     fn imperfect_with_convergence_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3));
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         assert!(i.is_partial());
-        assert_eq!(i.loss().steps(), 3);
+        assert_eq!(i.loss().steps_under("fixed point"), Some(3));
         assert_eq!(i.ok(), Some(42));
     }
 
     #[test]
     fn imperfect_convergence_map() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(10, ConvergenceLoss::new(2));
+            Imperfect::Partial(10, ConvergenceLoss::new(2, "fixed point"));
         let m = i.map(|v| v * 3);
-        assert_eq!(m.loss().steps(), 2);
+        assert_eq!(m.loss().steps_under("fixed point"), Some(2));
         assert_eq!(m.ok(), Some(30));
     }
 
     #[test]
     fn imperfect_convergence_compose() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3));
+            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(5));
+            Imperfect::Partial(2, ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_partial());
-        assert_eq!(c.loss().steps(), 5);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(5));
         assert_eq!(c.ok(), Some(2));
     }
 
@@ -1765,29 +1735,32 @@ mod tests {
     fn aperture_zero() {
         let l = ApertureLoss::zero();
         assert!(l.is_zero());
-        assert!(l.dark_dims().is_empty());
-        assert_eq!(l.aperture(), 0.0);
+        assert!(l.total_dims().is_empty());
+        assert_eq!(l.aperture(), Some(0.0));
     }
 
     #[test]
     fn aperture_total() {
         let l = ApertureLoss::total();
         assert!(!l.is_zero());
-        assert_eq!(l.aperture(), 1.0);
+        assert!(l.is_all());
+        assert_eq!(l.aperture(), Some(1.0));
     }
 
     #[test]
     fn aperture_new() {
         let l = ApertureLoss::new(vec![0, 2], 4);
-        assert_eq!(l.dark_dims(), &[0, 2]);
-        assert_eq!(l.aperture(), 0.5);
+        assert_eq!(l.dark_dims_under(4), Some(vec![0, 2]));
+        assert_eq!(l.aperture(), Some(0.5));
         assert!(!l.is_zero());
+        assert!(!l.is_all());
     }
 
     #[test]
     fn aperture_new_zero_total_dims() {
         let l = ApertureLoss::new(vec![], 0);
         assert!(l.is_zero());
+        assert_eq!(l.aperture(), Some(0.0));
     }
 
     #[test]
@@ -1795,22 +1768,23 @@ mod tests {
         let a = ApertureLoss::new(vec![0, 2], 4);
         let b = ApertureLoss::new(vec![1, 2], 4);
         let c = a.combine(b);
-        assert_eq!(c.dark_dims(), &[0, 1, 2]);
+        assert_eq!(c.dark_dims_under(4), Some(vec![0, 1, 2]));
+        assert_eq!(c.aperture(), Some(0.75));
     }
 
     #[test]
     fn aperture_combine_zero_is_identity() {
         let a = ApertureLoss::new(vec![1, 3], 4);
         let b = a.clone().combine(ApertureLoss::zero());
-        assert_eq!(a.dark_dims(), b.dark_dims());
+        assert_eq!(a, b);
     }
 
     #[test]
     fn aperture_total_is_absorbing() {
         let t = ApertureLoss::total();
         let x = ApertureLoss::new(vec![0], 4);
-        let c = x.combine(t);
-        assert_eq!(c.aperture(), 1.0);
+        assert_eq!(x.clone().combine(t.clone()), t);
+        assert_eq!(t.clone().combine(x), t);
     }
 
     #[test]
@@ -1822,7 +1796,13 @@ mod tests {
     #[test]
     fn aperture_display() {
         let l = ApertureLoss::new(vec![0, 2], 4);
-        assert_eq!(format!("{}", l), "50.0% dark (dims: [0, 2])");
+        assert_eq!(format!("{}", l), "2 of 4 dark (dims: {0, 2})");
+        let two = l.combine(ApertureLoss::new(vec![1], 3));
+        assert_eq!(
+            format!("{}", two),
+            "1 of 3 dark (dims: {1}); 2 of 4 dark (dims: {0, 2})"
+        );
+        assert_eq!(format!("{}", ApertureLoss::total()), "all dark");
     }
 
     #[test]
@@ -1830,8 +1810,8 @@ mod tests {
         let i: Imperfect<Vec<f64>, String, ApertureLoss> =
             Imperfect::Partial(vec![1.0, 0.0, 3.0, 0.0], ApertureLoss::new(vec![1, 3], 4));
         assert!(i.is_partial());
-        assert_eq!(i.loss().dark_dims(), &[1, 3]);
-        assert_eq!(i.loss().aperture(), 0.5);
+        assert_eq!(i.loss().dark_dims_under(4), Some(vec![1, 3]));
+        assert_eq!(i.loss().aperture(), Some(0.5));
     }
 
     #[test]
@@ -1839,7 +1819,7 @@ mod tests {
         let i: Imperfect<u32, String, ApertureLoss> =
             Imperfect::Partial(10, ApertureLoss::new(vec![0], 3));
         let m = i.map(|v| v + 1);
-        assert_eq!(m.loss().dark_dims(), &[0]);
+        assert_eq!(m.loss().dark_dims_under(3), Some(vec![0]));
         assert_eq!(m.ok(), Some(11));
     }
 
@@ -1851,60 +1831,62 @@ mod tests {
             Imperfect::Partial(2, ApertureLoss::new(vec![2], 4));
         let c = a.compose(b);
         assert!(c.is_partial());
-        assert_eq!(c.loss().dark_dims(), &[0, 2]);
+        assert_eq!(c.loss().dark_dims_under(4), Some(vec![0, 2]));
         assert_eq!(c.ok(), Some(2));
     }
 
     // --- RoutingLoss ---
 
+    const ROUTER: &str = "router";
+
     #[test]
     fn routing_zero() {
         let l = RoutingLoss::zero();
         assert!(l.is_zero());
-        assert_eq!(l.entropy(), 0.0);
-        assert_eq!(l.runner_up_gap(), 1.0);
+        assert!(l.readings().is_empty());
+        assert_eq!(l.entropy_under(ROUTER), None);
     }
 
     #[test]
     fn routing_total() {
         let l = RoutingLoss::total();
         assert!(!l.is_zero());
-        assert!(l.entropy().is_infinite());
-        assert_eq!(l.runner_up_gap(), 0.0);
+        assert!(l.readings().is_all());
+        assert_eq!(l.entropy_under(ROUTER), None);
+        assert_eq!(l.runner_up_gap_under(ROUTER), None);
     }
 
     #[test]
     fn routing_new() {
-        let l = RoutingLoss::new(1.5, 0.3);
-        assert_eq!(l.entropy(), 1.5);
-        assert_eq!(l.runner_up_gap(), 0.3);
+        let l = RoutingLoss::new(1.5, 0.3, ROUTER);
+        assert_eq!(l.entropy_under(ROUTER), Some(1.5));
+        assert_eq!(l.runner_up_gap_under(ROUTER), Some(0.3));
         assert!(!l.is_zero());
     }
 
     #[test]
-    fn routing_combine_takes_max_entropy() {
-        let a = RoutingLoss::new(1.0, 0.5);
-        let b = RoutingLoss::new(2.0, 0.8);
+    fn routing_combine_keeps_both_most_uncertain_derived() {
+        let a = RoutingLoss::new(1.0, 0.5, ROUTER);
+        let b = RoutingLoss::new(2.0, 0.8, ROUTER);
         let c = a.combine(b);
-        assert_eq!(c.entropy(), 2.0);
-        assert_eq!(c.runner_up_gap(), 0.5);
+        assert_eq!(c.readings().len(), 2);
+        assert_eq!(c.entropy_under(ROUTER), Some(2.0));
+        assert_eq!(c.runner_up_gap_under(ROUTER), Some(0.5));
     }
 
     #[test]
     fn routing_combine_zero_is_identity() {
-        let a = RoutingLoss::new(1.5, 0.4);
-        let z = RoutingLoss::zero();
-        let c = a.combine(z);
-        assert_eq!(c.entropy(), 1.5);
+        let a = RoutingLoss::new(1.5, 0.4, ROUTER);
+        let c = a.clone().combine(RoutingLoss::zero());
+        assert_eq!(a, c);
     }
 
     #[test]
     fn routing_total_is_absorbing() {
         let t = RoutingLoss::total();
-        let x = RoutingLoss::new(1.0, 0.5);
-        let c = x.combine(t);
-        assert!(c.entropy().is_infinite());
-        assert_eq!(c.runner_up_gap(), 0.0);
+        let x = RoutingLoss::new(1.0, 0.5, ROUTER);
+        assert_eq!(x.clone().combine(t.clone()), t);
+        assert_eq!(t.clone().combine(x), t);
     }
 
     #[test]
@@ -1915,38 +1897,50 @@ mod tests {
 
     #[test]
     fn routing_display() {
-        let l = RoutingLoss::new(1.5, 0.3);
-        assert_eq!(format!("{}", l), "1.5000 bits entropy, 30.0% gap");
+        let l = RoutingLoss::new(1.5, 0.3, ROUTER);
+        assert_eq!(
+            format!("{}", l),
+            "1.5000 bits entropy, 30.0% gap under router"
+        );
+        let two = l.combine(RoutingLoss::new(0.5, 0.5, "other"));
+        assert_eq!(
+            format!("{}", two),
+            "1.5000 bits entropy, 30.0% gap under router; 0.5000 bits entropy, 50.0% gap under other"
+        );
+        assert_eq!(
+            format!("{}", RoutingLoss::total()),
+            "undecidable, under any source"
+        );
     }
 
     #[test]
     fn imperfect_with_routing_loss() {
         let i: Imperfect<String, String, RoutingLoss> =
-            Imperfect::Partial("gpt-4".into(), RoutingLoss::new(0.8, 0.15));
+            Imperfect::Partial("gpt-4".into(), RoutingLoss::new(0.8, 0.15, ROUTER));
         assert!(i.is_partial());
-        assert_eq!(i.loss().entropy(), 0.8);
-        assert_eq!(i.loss().runner_up_gap(), 0.15);
+        assert_eq!(i.loss().entropy_under(ROUTER), Some(0.8));
+        assert_eq!(i.loss().runner_up_gap_under(ROUTER), Some(0.15));
     }
 
     #[test]
     fn imperfect_routing_map() {
         let i: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(10, RoutingLoss::new(0.5, 0.9));
+            Imperfect::Partial(10, RoutingLoss::new(0.5, 0.9, ROUTER));
         let m = i.map(|v| v * 2);
-        assert_eq!(m.loss().entropy(), 0.5);
+        assert_eq!(m.loss().entropy_under(ROUTER), Some(0.5));
         assert_eq!(m.ok(), Some(20));
     }
 
     #[test]
     fn imperfect_routing_compose() {
         let a: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(1, RoutingLoss::new(0.5, 0.8));
+            Imperfect::Partial(1, RoutingLoss::new(0.5, 0.8, ROUTER));
         let b: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(2, RoutingLoss::new(1.2, 0.3));
+            Imperfect::Partial(2, RoutingLoss::new(1.2, 0.3, ROUTER));
         let c = a.compose(b);
         assert!(c.is_partial());
-        assert_eq!(c.loss().entropy(), 1.2);
-        assert_eq!(c.loss().runner_up_gap(), 0.3);
+        assert_eq!(c.loss().entropy_under(ROUTER), Some(1.2));
+        assert_eq!(c.loss().runner_up_gap_under(ROUTER), Some(0.3));
         assert_eq!(c.ok(), Some(2));
     }
 
@@ -1962,10 +1956,15 @@ mod tests {
 
     #[test]
     fn eh_accumulates_loss() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss(3))
-            .eh(convergence_add_one_partial);
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            1,
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(convergence_add_one_partial);
         assert!(result.is_partial());
-        assert_eq!(result.loss(), ConvergenceLoss(5));
+        // Joined, never collapsed: both readings are kept.
+        assert_eq!(result.loss(), conv(&[3, 5]));
+        assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     fn convergence_add_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
@@ -1973,28 +1972,33 @@ mod tests {
     }
 
     fn convergence_add_one_partial(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-        Imperfect::Partial(x + 1, ConvergenceLoss(5))
+        Imperfect::Partial(x + 1, ConvergenceLoss::new(5, "fixed point"))
     }
 
     fn convergence_fail(_: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-        Imperfect::Failure("broke".into(), ConvergenceLoss(0))
+        Imperfect::Failure("broke".into(), ConvergenceLoss::new(0, "fixed point"))
     }
 
     #[test]
     fn eh_shortcircuits_on_failure() {
-        let result =
-            Imperfect::<i32, String, ConvergenceLoss>::Failure("boom".into(), ConvergenceLoss(0))
-                .eh(convergence_add_one);
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+            "boom".into(),
+            ConvergenceLoss::new(0, "fixed point"),
+        )
+        .eh(convergence_add_one);
         assert!(result.is_err());
     }
 
     #[test]
     fn eh_partial_then_success_stays_partial() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss(3))
-            .eh(convergence_add_one);
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            1,
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(convergence_add_one);
         assert!(result.is_partial());
         assert_eq!(result.clone().ok(), Some(2));
-        assert_eq!(result.loss(), ConvergenceLoss(3));
+        assert_eq!(result.loss(), ConvergenceLoss::new(3, "fixed point"));
     }
 
     #[test]
@@ -2024,10 +2028,10 @@ mod tests {
         let mut eh = Eh::new();
         let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             1,
-            ConvergenceLoss(3),
+            ConvergenceLoss::new(3, "fixed point"),
         ));
         assert_eq!(a, Ok(1));
-        assert_eq!(eh.loss(), Some(&ConvergenceLoss(3)));
+        assert_eq!(eh.loss(), Some(&ConvergenceLoss::new(3, "fixed point")));
     }
 
     #[test]
@@ -2043,7 +2047,7 @@ mod tests {
         let mut eh: Eh<ConvergenceLoss> = Eh::new();
         let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
             "boom".into(),
-            ConvergenceLoss(0),
+            ConvergenceLoss::new(0, "fixed point"),
         ));
         assert_eq!(a, Err("boom".into()));
     }
@@ -2053,13 +2057,13 @@ mod tests {
         let mut eh = Eh::new();
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             1,
-            ConvergenceLoss(3),
+            ConvergenceLoss::new(3, "fixed point"),
         ));
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             2,
-            ConvergenceLoss(7),
+            ConvergenceLoss::new(7, "fixed point"),
         ));
-        assert_eq!(eh.loss(), Some(&ConvergenceLoss(7)));
+        assert_eq!(eh.loss(), Some(&conv(&[3, 7])));
     }
 
     #[test]
@@ -2074,7 +2078,7 @@ mod tests {
         let mut eh = Eh::new();
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             1,
-            ConvergenceLoss(5),
+            ConvergenceLoss::new(5, "fixed point"),
         ));
         let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(42);
         assert!(result.is_partial());
@@ -2100,12 +2104,12 @@ mod tests {
         let a: Result<i32, String> = eh.eh(if input > 0 {
             Imperfect::Success(input)
         } else {
-            Imperfect::Failure("negative".into(), ConvergenceLoss(0))
+            Imperfect::Failure("negative".into(), ConvergenceLoss::new(0, "fixed point"))
         });
 
         match a {
             Ok(val) => eh.finish(val * 2),
-            Err(_) => Imperfect::Failure("negative".into(), ConvergenceLoss(0)),
+            Err(_) => Imperfect::Failure("negative".into(), ConvergenceLoss::new(0, "fixed point")),
         }
     }
 
@@ -2132,34 +2136,40 @@ mod tests {
     #[test]
     fn failure_carries_loss_through_eh_chain() {
         // Partial(3) -> Partial(5) -> Failure: both partial losses should combine into Failure
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss(3))
-            .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss(5)))
-            .eh(convergence_fail);
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            1,
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(5, "fixed point")))
+        .eh(convergence_fail);
         assert!(result.is_err());
         // Failure should carry max(3, 5) = 5 from the partials, combined with the failure's own zero
-        assert_eq!(result.loss().steps(), 5);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     #[test]
     fn partial_then_failure_combines_losses() {
-        let result =
-            Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss(3)).eh(|_| {
-                Imperfect::<i32, String, ConvergenceLoss>::Failure(
-                    "broke".into(),
-                    ConvergenceLoss(7),
-                )
-            });
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            1,
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(|_| {
+            Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                "broke".into(),
+                ConvergenceLoss::new(7, "fixed point"),
+            )
+        });
         assert!(result.is_err());
         // max(3, 7) = 7
-        assert_eq!(result.loss().steps(), 7);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(7));
     }
 
     #[test]
     fn failure_loss_returns_carried_not_total() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(3));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(3, "fixed point"));
         // Should return 3, not usize::MAX
-        assert_eq!(i.loss().steps(), 3);
+        assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
 
     #[test]
@@ -2172,10 +2182,10 @@ mod tests {
     #[test]
     fn err_with_loss_returns_both() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(5));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let (e, l) = i.err_with_loss().unwrap();
         assert_eq!(e, "oops");
-        assert_eq!(l.steps(), 5);
+        assert_eq!(l.steps_under("fixed point"), Some(5));
     }
 
     #[test]
@@ -2186,7 +2196,8 @@ mod tests {
 
     #[test]
     fn err_with_loss_none_on_partial() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss(3));
+        let i: Imperfect<u32, String, ConvergenceLoss> =
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         assert!(i.err_with_loss().is_none());
     }
 
@@ -2195,14 +2206,14 @@ mod tests {
         let mut eh = Eh::new();
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             1,
-            ConvergenceLoss(3),
+            ConvergenceLoss::new(3, "fixed point"),
         ));
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
             "boom".into(),
-            ConvergenceLoss(5),
+            ConvergenceLoss::new(5, "fixed point"),
         ));
-        // Failure's loss should accumulate into context: max(3, 5) = 5
-        assert_eq!(eh.loss(), Some(&ConvergenceLoss(5)));
+        // Failure's loss accumulates into context: both readings kept.
+        assert_eq!(eh.loss(), Some(&conv(&[3, 5])));
     }
 
     #[test]
@@ -2210,69 +2221,74 @@ mod tests {
         let mut eh: Eh<ConvergenceLoss> = Eh::new();
         let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
             "boom".into(),
-            ConvergenceLoss(7),
+            ConvergenceLoss::new(7, "fixed point"),
         ));
-        assert_eq!(eh.loss(), Some(&ConvergenceLoss(7)));
+        assert_eq!(eh.loss(), Some(&ConvergenceLoss::new(7, "fixed point")));
     }
 
     #[test]
     fn compose_partial_failure_combines_loss() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3));
+            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(5));
+            Imperfect::Failure("fail".into(), ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
         // max(3, 5) = 5
-        assert_eq!(c.loss().steps(), 5);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(5));
     }
 
     #[test]
     fn compose_failure_carries_loss_through() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(4));
+            Imperfect::Failure("fail".into(), ConvergenceLoss::new(4, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
         let c = a.compose(b);
         assert!(c.is_err());
-        assert_eq!(c.loss().steps(), 4);
+        assert_eq!(c.loss().steps_under("fixed point"), Some(4));
     }
 
     #[test]
     fn success_then_failure_carries_failure_loss() {
         let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1).eh(|_| {
-            Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss(9))
+            Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                "broke".into(),
+                ConvergenceLoss::new(9, "fixed point"),
+            )
         });
         assert!(result.is_err());
-        assert_eq!(result.loss().steps(), 9);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(9));
     }
 
     #[test]
     fn failure_propagates_through_multiple_eh() {
-        let result =
-            Imperfect::<i32, String, ConvergenceLoss>::Failure("early".into(), ConvergenceLoss(3))
-                .eh(convergence_add_one)
-                .eh(convergence_add_one);
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+            "early".into(),
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(convergence_add_one)
+        .eh(convergence_add_one);
         assert!(result.is_err());
-        assert_eq!(result.loss().steps(), 3);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(3));
         assert_eq!(result.err(), Some("early".into()));
     }
 
     #[test]
     fn map_err_preserves_failure_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(4));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(4, "fixed point"));
         let m = i.map_err(|e| e.len());
-        assert_eq!(m.loss().steps(), 4);
+        assert_eq!(m.loss().steps_under("fixed point"), Some(4));
         assert_eq!(m.err(), Some(4));
     }
 
     #[test]
     fn as_ref_failure_preserves_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(6));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(6, "fixed point"));
         let r = i.as_ref();
         assert!(r.is_err());
-        assert_eq!(r.loss().steps(), 6);
+        assert_eq!(r.loss().steps_under("fixed point"), Some(6));
     }
 
     #[test]
@@ -2286,7 +2302,7 @@ mod tests {
     #[test]
     fn into_result_failure_drops_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(5));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Err("oops".into()));
     }
@@ -2310,49 +2326,59 @@ mod tests {
 
     #[test]
     fn recover_partial_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss(3));
+        let i: Imperfect<i32, String, ConvergenceLoss> =
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         let result = i.recover(|_| Imperfect::Success(0));
-        assert_eq!(result, Imperfect::Partial(42, ConvergenceLoss(3)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+        );
     }
 
     #[test]
     fn recover_failure_to_success_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(5));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let result = i.recover(|_| Imperfect::Success(99));
         // Recovery from failure never produces Success — the loss is real
-        assert_eq!(result, Imperfect::Partial(99, ConvergenceLoss(5)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(99, ConvergenceLoss::new(5, "fixed point"))
+        );
     }
 
     #[test]
     fn recover_failure_to_partial_combines_losses() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(3));
-        let result = i.recover(|_| Imperfect::Partial(99, ConvergenceLoss(7)));
-        // max(3, 7) = 7
-        assert_eq!(result, Imperfect::Partial(99, ConvergenceLoss(7)));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(3, "fixed point"));
+        let result = i.recover(|_| Imperfect::Partial(99, ConvergenceLoss::new(7, "fixed point")));
+        // Both readings kept; the furthest under one criterion is 7.
+        assert_eq!(result, Imperfect::Partial(99, conv(&[3, 7])));
     }
 
     #[test]
     fn recover_failure_to_failure_combines_losses() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("first".into(), ConvergenceLoss(3));
-        let result = i.recover(|_| Imperfect::Failure("second".into(), ConvergenceLoss(7)));
-        assert_eq!(
-            result,
-            Imperfect::Failure("second".into(), ConvergenceLoss(7))
-        );
+            Imperfect::Failure("first".into(), ConvergenceLoss::new(3, "fixed point"));
+        let result = i.recover(|_| {
+            Imperfect::Failure("second".into(), ConvergenceLoss::new(7, "fixed point"))
+        });
+        assert_eq!(result, Imperfect::Failure("second".into(), conv(&[3, 7])));
     }
 
     #[test]
     fn recover_loss_accumulation_chain() {
         // Partial(3) -> eh fails with loss(2) -> recover succeeds with loss(1)
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss(3))
-            .eh(|_| Imperfect::Failure("broke".into(), ConvergenceLoss(2)))
-            .recover(|_| Imperfect::Partial(42, ConvergenceLoss(1)));
-        // After eh: Failure with max(3, 2) = 3
-        // After recover: Partial(42, max(3, 1)) = Partial(42, 3)
-        assert_eq!(result, Imperfect::Partial(42, ConvergenceLoss(3)));
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            1,
+            ConvergenceLoss::new(3, "fixed point"),
+        )
+        .eh(|_| Imperfect::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point")))
+        .recover(|_| Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point")));
+        // After eh: Failure with readings [3, 2]
+        // After recover: Partial(42, [3, 2, 1]); the furthest is still 3.
+        assert_eq!(result, Imperfect::Partial(42, conv(&[3, 2, 1])));
+        assert_eq!(result.loss().steps_under("fixed point"), Some(3));
     }
 
     // --- unwrap_or_else ---
@@ -2366,18 +2392,25 @@ mod tests {
 
     #[test]
     fn unwrap_or_else_partial_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss(3));
+        let i: Imperfect<i32, String, ConvergenceLoss> =
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         let result = i.unwrap_or_else(|_| 0);
-        assert_eq!(result, Imperfect::Partial(42, ConvergenceLoss(3)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+        );
     }
 
     #[test]
     fn unwrap_or_else_failure_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(5));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let result = i.unwrap_or_else(|e| e.len() as i32);
         // Partial with the failure's loss
-        assert_eq!(result, Imperfect::Partial(4, ConvergenceLoss(5)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(4, ConvergenceLoss::new(5, "fixed point"))
+        );
     }
 
     // --- unwrap_or ---
@@ -2391,17 +2424,24 @@ mod tests {
 
     #[test]
     fn unwrap_or_partial_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss(3));
+        let i: Imperfect<i32, String, ConvergenceLoss> =
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         let result = i.unwrap_or(0);
-        assert_eq!(result, Imperfect::Partial(42, ConvergenceLoss(3)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+        );
     }
 
     #[test]
     fn unwrap_or_failure_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss(5));
+            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let result = i.unwrap_or(-1);
-        assert_eq!(result, Imperfect::Partial(-1, ConvergenceLoss(5)));
+        assert_eq!(
+            result,
+            Imperfect::Partial(-1, ConvergenceLoss::new(5, "fixed point"))
+        );
     }
 
     // --- pipeline integration ---
@@ -2410,12 +2450,15 @@ mod tests {
         if url == "good" {
             Imperfect::Success("data".into())
         } else {
-            Imperfect::Failure(format!("404: {}", url), ConvergenceLoss(2))
+            Imperfect::Failure(
+                format!("404: {}", url),
+                ConvergenceLoss::new(2, "fixed point"),
+            )
         }
     }
 
     fn fetch_fallback(_url: &str) -> Imperfect<String, String, ConvergenceLoss> {
-        Imperfect::Partial("cached".into(), ConvergenceLoss(5))
+        Imperfect::Partial("cached".into(), ConvergenceLoss::new(5, "fixed point"))
     }
 
     fn process(data: String) -> Imperfect<String, String, ConvergenceLoss> {
@@ -2430,7 +2473,7 @@ mod tests {
         // eh(process): Success wraps, but Partial carries loss → Partial("processed:cached", 5)
         assert!(result.is_partial());
         assert_eq!(result.clone().ok(), Some("processed:cached".into()));
-        assert_eq!(result.loss().steps(), 5);
+        assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     #[test]
@@ -2441,371 +2484,191 @@ mod tests {
         assert_eq!(result, Imperfect::Success("processed:data".into()));
     }
 
-    // --- Vec<T> as Loss ---
+    // --- Located<C> as Loss ---
 
     #[test]
-    fn vec_zero() {
-        let l = Vec::<String>::zero();
+    fn located_vec_zero() {
+        let l = Located::<Vec<String>>::zero();
         assert!(l.is_zero());
-        assert!(l.is_empty());
+        assert!(l.items().is_empty());
+        assert!(!l.is_all());
     }
 
     #[test]
-    fn vec_total_is_empty() {
-        // Collections have no absorbing element — total() == zero()
-        let l = Vec::<String>::total();
-        assert!(l.is_empty());
+    fn located_vec_total_is_everything_not_empty() {
+        let l = Located::<Vec<String>>::total();
+        assert!(l.is_all());
+        assert!(!l.is_zero());
+        assert_ne!(l, Located::zero());
     }
 
     #[test]
-    fn vec_combine_appends() {
-        let a = vec!["field_x".to_string()];
-        let b = vec!["field_y".to_string(), "field_z".to_string()];
+    fn located_vec_combine_appends() {
+        let a = Located::new(vec!["field_x".to_string()]);
+        let b = Located::new(vec!["field_y".to_string(), "field_z".to_string()]);
         let c = a.combine(b);
-        assert_eq!(c, vec!["field_x", "field_y", "field_z"]);
+        assert_eq!(c.items(), &vec!["field_x", "field_y", "field_z"]);
     }
 
     #[test]
-    fn vec_combine_zero_is_identity() {
-        let a = vec!["lost".to_string()];
-        let c = a.clone().combine(Vec::zero());
+    fn located_vec_combine_zero_is_identity() {
+        let a = Located::new(vec!["lost".to_string()]);
+        let c = a.clone().combine(Located::zero());
         assert_eq!(a, c);
     }
 
     #[test]
-    fn vec_is_zero_nonempty() {
-        let a = vec![1u32];
-        assert!(!a.is_zero());
+    fn located_vec_total_absorbs() {
+        let a = Located::new(vec![1u32]);
+        assert_eq!(a.clone().combine(Located::total()), Located::total());
+        assert_eq!(Located::total().combine(a), Located::total());
     }
 
     #[test]
-    fn vec_in_imperfect() {
-        let i: Imperfect<u32, &str, Vec<String>> =
-            Imperfect::Partial(42, vec!["dim_3 dark".into()]);
+    fn located_from_items() {
+        let l: Located<Vec<u32>> = vec![1u32].into();
+        assert!(!l.is_zero());
+        assert_eq!(l.items(), &vec![1]);
+    }
+
+    #[test]
+    fn located_in_imperfect() {
+        let i: Imperfect<u32, &str, Located<Vec<String>>> =
+            Imperfect::Partial(42, Located::new(vec!["dim_3 dark".into()]));
         assert!(i.is_partial());
-        assert_eq!(i.loss(), vec!["dim_3 dark".to_string()]);
-    }
-
-    // --- HashSet<T> as Loss ---
-
-    #[test]
-    fn hashset_zero() {
-        let l = HashSet::<String>::zero();
-        assert!(l.is_zero());
+        assert_eq!(i.loss().items(), &vec!["dim_3 dark".to_string()]);
     }
 
     #[test]
-    fn hashset_total_is_empty() {
-        let l = HashSet::<String>::total();
-        assert!(l.is_empty());
-    }
-
-    #[test]
-    fn hashset_combine_unions() {
-        let a: HashSet<String> = ["x".into()].into_iter().collect();
-        let b: HashSet<String> = ["x".into(), "y".into()].into_iter().collect();
+    fn located_hashset_combine_unions() {
+        let a = Located::new(HashSet::from(["x".to_string()]));
+        let b = Located::new(HashSet::from(["x".to_string(), "y".to_string()]));
         let c = a.combine(b);
-        assert_eq!(c.len(), 2);
-        assert!(c.contains("x"));
-        assert!(c.contains("y"));
+        assert_eq!(c.items().len(), 2);
+        assert!(c.items().contains("x"));
+        assert!(c.items().contains("y"));
+        assert!(Located::<HashSet<u8>>::zero().is_zero());
     }
 
     #[test]
-    fn hashset_combine_zero_is_identity() {
-        let a: HashSet<u32> = [1, 2].into_iter().collect();
-        let c = a.clone().combine(HashSet::zero());
-        assert_eq!(a, c);
-    }
-
-    #[test]
-    fn hashset_is_zero_nonempty() {
-        let a: HashSet<u32> = [1].into_iter().collect();
-        assert!(!a.is_zero());
-    }
-
-    // --- BTreeSet<T> as Loss ---
-
-    #[test]
-    fn btreeset_zero() {
-        let l = BTreeSet::<String>::zero();
-        assert!(l.is_zero());
-    }
-
-    #[test]
-    fn btreeset_total_is_empty() {
-        let l = BTreeSet::<String>::total();
-        assert!(l.is_empty());
-    }
-
-    #[test]
-    fn btreeset_combine_unions_ordered() {
-        let a: BTreeSet<u32> = [3, 1].into_iter().collect();
-        let b: BTreeSet<u32> = [2, 1].into_iter().collect();
+    fn located_btreeset_combine_unions_ordered() {
+        let a = Located::new(BTreeSet::from([3, 1]));
+        let b = Located::new(BTreeSet::from([2, 1]));
         let c = a.combine(b);
-        let items: Vec<_> = c.into_iter().collect();
-        assert_eq!(items, vec![1, 2, 3]);
+        assert_eq!(c.items().iter().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(Located::<BTreeSet<u8>>::zero().is_zero());
     }
 
     #[test]
-    fn btreeset_combine_zero_is_identity() {
-        let a: BTreeSet<u32> = [5, 10].into_iter().collect();
-        let c = a.clone().combine(BTreeSet::zero());
-        assert_eq!(a, c);
+    fn located_string_combine_with_separator() {
+        let c = Located::new("a".to_string()).combine(Located::new("b".to_string()));
+        assert_eq!(c.items(), "a; b");
+        let left = Located::new(String::new()).combine(Located::new("b".to_string()));
+        assert_eq!(left.items(), "b");
+        let right = Located::new("a".to_string()).combine(Located::new(String::new()));
+        assert_eq!(right.items(), "a");
+        assert!(Located::<String>::zero().is_zero());
+        assert!(!Located::<String>::total().is_zero());
+    }
+
+    // --- Readings<V, R> as Loss ---
+
+    #[test]
+    fn readings_one_and_read() {
+        let r = Readings::one(1u8, "a").read(2, "b");
+        assert_eq!(
+            r.iter().cloned().collect::<Vec<_>>(),
+            vec![(1, "a"), (2, "b")]
+        );
+        assert_eq!(r.len(), 2);
+        assert!(!r.is_empty());
+        assert!(!r.is_all());
+        assert!(Readings::<u8, &str>::new().is_empty());
     }
 
     #[test]
-    fn btreeset_is_zero_nonempty() {
-        let a: BTreeSet<u32> = [1].into_iter().collect();
-        assert!(!a.is_zero());
-    }
-
-    // --- String as Loss ---
-
-    #[test]
-    fn string_zero() {
-        let l = String::zero();
-        assert!(l.is_zero());
-        assert!(l.is_empty());
+    fn readings_from_measured() {
+        let r: Readings<u8, &str> = Measured::new(4, "cells").into();
+        assert_eq!(r, Readings::one(4, "cells"));
     }
 
     #[test]
-    fn string_total_is_empty() {
-        let l = String::total();
-        assert!(l.is_empty());
-    }
-
-    #[test]
-    fn string_combine_with_separator() {
-        let a = "field_x lost".to_string();
-        let b = "field_y truncated".to_string();
-        let c = a.combine(b);
-        assert_eq!(c, "field_x lost; field_y truncated");
-    }
-
-    #[test]
-    fn string_combine_empty_left() {
-        let a = String::new();
-        let b = "something".to_string();
-        let c = a.combine(b);
-        assert_eq!(c, "something");
-    }
-
-    #[test]
-    fn string_combine_empty_right() {
-        let a = "something".to_string();
-        let b = String::new();
-        let c = a.combine(b);
-        assert_eq!(c, "something");
-    }
-
-    #[test]
-    fn string_combine_both_empty() {
-        let a = String::new();
-        let b = String::new();
-        let c = a.combine(b);
-        assert!(c.is_zero());
-    }
-
-    #[test]
-    fn string_is_zero_nonempty() {
-        assert!(!"hello".to_string().is_zero());
-    }
-
-    #[test]
-    fn string_in_imperfect() {
-        let i: Imperfect<u32, &str, String> = Imperfect::Partial(42, "precision lost".into());
-        assert_eq!(i.loss(), "precision lost");
-    }
-
-    // --- usize as Loss ---
-
-    #[test]
-    fn usize_zero() {
-        assert!(usize::zero().is_zero());
-        assert_eq!(usize::zero(), 0);
-    }
-
-    #[test]
-    fn usize_total() {
-        assert_eq!(usize::total(), usize::MAX);
-        assert!(!usize::total().is_zero());
-    }
-
-    #[test]
-    fn usize_combine_adds() {
-        assert_eq!(3usize.combine(4), 7);
-    }
-
-    #[test]
-    fn usize_combine_saturates() {
-        assert_eq!(usize::MAX.combine(1), usize::MAX);
-    }
-
-    #[test]
-    fn usize_combine_zero_is_identity() {
-        assert_eq!(5usize.combine(usize::zero()), 5);
-    }
-
-    #[test]
-    fn usize_total_is_absorbing() {
-        assert_eq!(42usize.combine(usize::total()), usize::MAX);
-        assert_eq!(usize::total().combine(42), usize::MAX);
-    }
-
-    #[test]
-    fn usize_in_imperfect() {
-        let i: Imperfect<&str, &str, usize> = Imperfect::Partial("value", 3);
-        assert_eq!(i.loss(), 3);
-    }
-
-    // --- u64 as Loss ---
-
-    #[test]
-    fn u64_zero() {
-        assert!(u64::zero().is_zero());
-        assert_eq!(u64::zero(), 0);
-    }
-
-    #[test]
-    fn u64_total() {
-        assert_eq!(u64::total(), u64::MAX);
-    }
-
-    #[test]
-    fn u64_combine_adds() {
-        assert_eq!(10u64.combine(20), 30);
-    }
-
-    #[test]
-    fn u64_combine_saturates() {
-        assert_eq!(u64::MAX.combine(1), u64::MAX);
-    }
-
-    #[test]
-    fn u64_combine_zero_is_identity() {
-        assert_eq!(7u64.combine(u64::zero()), 7);
-    }
-
-    #[test]
-    fn u64_total_is_absorbing() {
-        assert_eq!(99u64.combine(u64::total()), u64::MAX);
-    }
-
-    // --- f64 as Loss ---
-
-    #[test]
-    fn f64_zero() {
-        assert!(f64::zero().is_zero());
-        assert_eq!(f64::zero(), 0.0);
-    }
-
-    #[test]
-    fn f64_total() {
-        assert!(f64::total().is_infinite());
-        assert!(!f64::total().is_zero());
-    }
-
-    #[test]
-    fn f64_combine_adds() {
-        assert_eq!((1.5f64).combine(2.5), 4.0);
-    }
-
-    #[test]
-    fn f64_combine_zero_is_identity() {
-        assert_eq!((2.75f64).combine(f64::zero()), 2.75);
-    }
-
-    #[test]
-    fn f64_total_is_absorbing() {
-        assert!((42.0f64).combine(f64::total()).is_infinite());
-        assert!(f64::total().combine(42.0).is_infinite());
-    }
-
-    #[test]
-    fn f64_is_zero_nonzero() {
-        assert!(!(0.001f64).is_zero());
+    fn readings_total_absorbs() {
+        let x = Readings::one(1u8, "a");
+        assert_eq!(x.clone().combine(Readings::total()), Readings::total());
+        assert_eq!(Readings::total().combine(x), Readings::total());
     }
 
     // --- (A, B) tuple as Loss ---
 
+    type Counts = Readings<u32, &'static str>;
+    type Names = Located<Vec<&'static str>>;
+
     #[test]
     fn tuple_zero() {
-        let l = <(usize, f64)>::zero();
+        let l = <(Counts, Names)>::zero();
         assert!(l.is_zero());
-        assert_eq!(l, (0, 0.0));
     }
 
     #[test]
     fn tuple_total() {
-        let l = <(usize, f64)>::total();
-        assert_eq!(l.0, usize::MAX);
-        assert!(l.1.is_infinite());
+        let l = <(Counts, Names)>::total();
+        assert!(l.0.is_all());
+        assert!(l.1.is_all());
+        assert!(!l.is_zero());
     }
 
     #[test]
     fn tuple_is_zero_both_must_be_zero() {
-        assert!(!(1usize, 0.0f64).is_zero());
-        assert!(!(0usize, 1.0f64).is_zero());
-        assert!((0usize, 0.0f64).is_zero());
+        assert!(!(Readings::one(1, "a"), Names::zero()).is_zero());
+        assert!(!(Counts::zero(), Located::new(vec!["x"])).is_zero());
+        assert!((Counts::zero(), Names::zero()).is_zero());
     }
 
     #[test]
     fn tuple_combine_independent() {
-        let a = (3usize, 1.0f64);
-        let b = (4usize, 2.5f64);
+        let a = (Readings::one(3, "a"), Located::new(vec!["x"]));
+        let b = (Readings::one(4, "a"), Located::new(vec!["y"]));
         let c = a.combine(b);
-        assert_eq!(c, (7, 3.5));
-    }
-
-    #[test]
-    fn tuple_combine_zero_is_identity() {
-        let a = (5usize, 2.0f64);
-        let c = a.combine(<(usize, f64)>::zero());
-        assert_eq!(c, (5, 2.0));
+        assert_eq!(c.0.len(), 2);
+        assert_eq!(c.1.items(), &vec!["x", "y"]);
     }
 
     #[test]
     fn tuple_total_is_absorbing() {
-        let a = (10usize, 3.0f64);
-        let c = a.combine(<(usize, f64)>::total());
-        assert_eq!(c.0, usize::MAX);
-        assert!(c.1.is_infinite());
-    }
-
-    #[test]
-    fn tuple_in_imperfect() {
-        // Composite loss: count + magnitude
-        let i: Imperfect<&str, &str, (usize, f64)> = Imperfect::Partial("value", (2, 0.5));
-        let loss = i.loss();
-        assert_eq!(loss.0, 2);
-        assert_eq!(loss.1, 0.5);
+        let a = (Readings::one(10, "a"), Located::new(vec!["x"]));
+        let c = a.combine(<(Counts, Names)>::total());
+        assert_eq!(c, <(Counts, Names)>::total());
     }
 
     #[test]
     fn tuple_nested() {
-        // (usize, (f64, u64)) — three dimensions
-        let a = (1usize, (0.5f64, 10u64));
-        let b = (2usize, (1.5f64, 20u64));
+        let a = (
+            Readings::one(1u32, "a"),
+            (Located::new(vec!["x"]), ConvergenceLoss::zero()),
+        );
+        let b = (
+            Readings::one(2u32, "a"),
+            (
+                Located::new(vec!["y"]),
+                ConvergenceLoss::new(3, "fixed point"),
+            ),
+        );
         let c = a.combine(b);
-        assert_eq!(c, (3, (2.0, 30)));
+        assert_eq!(c.0.len(), 2);
+        assert_eq!(c.1 .0.items(), &vec!["x", "y"]);
+        assert_eq!(c.1 .1.steps_under("fixed point"), Some(3));
     }
 
     // --- associativity checks ---
 
     #[test]
-    fn usize_associative() {
-        let a = 1usize;
-        let b = 2usize;
-        let c = 3usize;
-        assert_eq!(a.combine(b).combine(c), a.combine(b.combine(c)));
-    }
-
-    #[test]
-    fn string_associative() {
-        let a = "a".to_string();
-        let b = "b".to_string();
-        let c = "c".to_string();
-        // (a; b); c vs a; (b; c)  — both should give "a; b; c"
+    fn readings_associative() {
+        let (a, b, c) = (
+            Readings::one(1, "r"),
+            Readings::one(2, "r"),
+            Readings::one(3, "s"),
+        );
         assert_eq!(
             a.clone().combine(b.clone()).combine(c.clone()),
             a.combine(b.combine(c))
@@ -2813,10 +2676,25 @@ mod tests {
     }
 
     #[test]
-    fn vec_associative() {
-        let a = vec![1];
-        let b = vec![2];
-        let c = vec![3];
+    fn located_string_associative() {
+        let (a, b, c) = (
+            Located::new("a".to_string()),
+            Located::new("b".to_string()),
+            Located::new("c".to_string()),
+        );
+        assert_eq!(
+            a.clone().combine(b.clone()).combine(c.clone()),
+            a.combine(b.combine(c))
+        );
+    }
+
+    #[test]
+    fn located_vec_associative() {
+        let (a, b, c) = (
+            Located::new(vec![1]),
+            Located::new(vec![2]),
+            Located::new(vec![3]),
+        );
         assert_eq!(
             a.clone().combine(b.clone()).combine(c.clone()),
             a.combine(b.combine(c))
@@ -2836,11 +2714,14 @@ mod tests {
     #[test]
     fn constructor_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::partial(42, ConvergenceLoss::new(3));
-        assert_eq!(i, Imperfect::Partial(42, ConvergenceLoss::new(3)));
+            Imperfect::partial(42, ConvergenceLoss::new(3, "fixed point"));
+        assert_eq!(
+            i,
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+        );
         assert!(i.is_partial());
         assert_eq!(i.clone().ok(), Some(42));
-        assert_eq!(i.loss().steps(), 3);
+        assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
 
     #[test]
@@ -2848,22 +2729,22 @@ mod tests {
         let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::failure("gone".into());
         assert_eq!(
             i,
-            Imperfect::Failure("gone".into(), ConvergenceLoss::new(0))
+            Imperfect::Failure("gone".into(), ConvergenceLoss::zero())
         );
         assert!(i.is_err());
-        assert_eq!(i.loss().steps(), 0);
+        assert!(i.loss().is_zero());
     }
 
     #[test]
     fn constructor_failure_with_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::failure_with_loss("gone".into(), ConvergenceLoss::new(5));
+            Imperfect::failure_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
         assert_eq!(
             i,
-            Imperfect::Failure("gone".into(), ConvergenceLoss::new(5))
+            Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"))
         );
         assert!(i.is_err());
-        assert_eq!(i.loss().steps(), 5);
+        assert_eq!(i.loss().steps_under("fixed point"), Some(5));
     }
 
     // --- IntoEh trait ---
@@ -2881,20 +2762,20 @@ mod tests {
     fn into_eh_imperfect_partial_accumulates_loss() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3));
+            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
         let result = imp.into_eh(&mut ctx);
         assert_eq!(result, Ok(42));
-        assert_eq!(ctx.loss().unwrap().steps(), 3);
+        assert_eq!(ctx.loss().unwrap().steps_under("fixed point"), Some(3));
     }
 
     #[test]
     fn into_eh_imperfect_failure() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("boom".into(), ConvergenceLoss::new(2));
+            Imperfect::Failure("boom".into(), ConvergenceLoss::new(2, "fixed point"));
         let result = imp.into_eh(&mut ctx);
         assert_eq!(result, Err("boom".to_string()));
-        assert_eq!(ctx.loss().unwrap().steps(), 2);
+        assert_eq!(ctx.loss().unwrap().steps_under("fixed point"), Some(2));
     }
 
     #[test]
@@ -2920,13 +2801,13 @@ mod tests {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         // First accumulate some loss from an Imperfect
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(5));
+            Imperfect::Partial(1, ConvergenceLoss::new(5, "fixed point"));
         let _ = imp.into_eh(&mut ctx);
         // Then pass a Result through — loss should not change
         let r: Result<i32, String> = Ok(2);
         let result = IntoEh::<i32, String, ConvergenceLoss>::into_eh(r, &mut ctx);
         assert_eq!(result, Ok(2));
-        assert_eq!(ctx.loss().unwrap().steps(), 5);
+        assert_eq!(ctx.loss().unwrap().steps_under("fixed point"), Some(5));
     }
 
     // --- Eh::into_loss ---
@@ -2942,11 +2823,11 @@ mod tests {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         let _ = ctx.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
             1,
-            ConvergenceLoss::new(7),
+            ConvergenceLoss::new(7, "fixed point"),
         ));
         let loss = ctx.into_loss();
         assert!(loss.is_some());
-        assert_eq!(loss.unwrap().steps(), 7);
+        assert_eq!(loss.unwrap().steps_under("fixed point"), Some(7));
     }
 
     // --- eh! macro tests ---
@@ -2969,26 +2850,26 @@ mod tests {
         fn partial_accumulates_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Success(1)?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(3))?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
                 b + 1
             };
             // a=1, b=a+1=2, tail=b+1=3
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 3);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(3));
             assert_eq!(result.ok(), Some(3));
         }
 
         #[test]
         fn multiple_partials_combine_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(2))?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(5))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(2, "fixed point"))?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))?;
                 b + 1
             };
             // a=1, b=a+1=2, tail=b+1=3
             assert!(result.is_partial());
             // ConvergenceLoss combines with max
-            assert_eq!(result.loss().steps(), 5);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(result.ok(), Some(3));
         }
 
@@ -2997,7 +2878,7 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "boom".into(),
-                    ConvergenceLoss::new(2),
+                    ConvergenceLoss::new(2, "fixed point"),
                 )?;
                 // Never reached: if it were, the result would be Success(0).
                 0
@@ -3009,10 +2890,10 @@ mod tests {
         #[test]
         fn failure_after_partial_carries_accumulated_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point"))?;
                 let _b = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "fail".into(),
-                    ConvergenceLoss::new(7),
+                    ConvergenceLoss::new(7, "fixed point"),
                 )?;
                 a
             };
@@ -3024,12 +2905,12 @@ mod tests {
         #[test]
         fn mixed_imperfect_and_result() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
                 let b: i32 = Ok::<i32, String>(a + 5)?;
                 Imperfect::<i32, String, ConvergenceLoss>::Success(b)?
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 2);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(result.ok(), Some(15));
         }
 
@@ -3047,10 +2928,10 @@ mod tests {
         #[test]
         fn single_expression_no_semicolons() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(1))?
+                Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(1, "fixed point"))?
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 1);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(1));
             assert_eq!(result.ok(), Some(42));
         }
 
@@ -3058,29 +2939,29 @@ mod tests {
         fn nested_eh_blocks() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let inner: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                    let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2))?;
+                    let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
                     x + 1
                 };
-                // inner is Partial(11, ConvergenceLoss(2))
+                // inner is Partial(11, ConvergenceLoss::new(2, "fixed point"))
                 let v = inner?;
                 v + 5
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 2);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(result.ok(), Some(16));
         }
 
         #[test]
         fn multiple_try_on_different_lines() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1))?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(3))?;
-                let c = Imperfect::<i32, String, ConvergenceLoss>::Partial(3, ConvergenceLoss::new(7))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1, "fixed point"))?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(3, "fixed point"))?;
+                let c = Imperfect::<i32, String, ConvergenceLoss>::Partial(3, ConvergenceLoss::new(7, "fixed point"))?;
                 a + b + c
             };
             assert!(result.is_partial());
             // ConvergenceLoss combines with max: max(1, 3, 7) = 7
-            assert_eq!(result.loss().steps(), 7);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(7));
             assert_eq!(result.ok(), Some(6));
         }
 
@@ -3089,13 +2970,13 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "first".into(),
-                    ConvergenceLoss::new(0),
+                    ConvergenceLoss::new(0, "fixed point"),
                 )?;
                 42
             };
             assert!(result.is_err());
             // No prior accumulated loss — failure's own loss (0) is used
-            assert_eq!(result.loss().steps(), 0);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(0));
             assert_eq!(result.err(), Some("first".to_string()));
         }
 
@@ -3108,7 +2989,7 @@ mod tests {
                     .map(|x| {
                         let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                             x * 2,
-                            ConvergenceLoss::new(1),
+                            ConvergenceLoss::new(1, "fixed point"),
                         )?;
                         Ok(v)
                     })
@@ -3128,7 +3009,7 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "boom".into(),
-                    ConvergenceLoss::new(3),
+                    ConvergenceLoss::new(3, "fixed point"),
                 )?;
                 a + 1
 
@@ -3137,7 +3018,7 @@ mod tests {
                 }
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 3);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(3));
             assert_eq!(result.ok(), Some(42));
         }
 
@@ -3146,11 +3027,11 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                     1,
-                    ConvergenceLoss::new(5),
+                    ConvergenceLoss::new(5, "fixed point"),
                 )?;
                 let _b = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "boom".into(),
-                    ConvergenceLoss::new(3),
+                    ConvergenceLoss::new(3, "fixed point"),
                 )?;
                 a
 
@@ -3160,7 +3041,7 @@ mod tests {
             };
             assert!(result.is_partial());
             // ConvergenceLoss combines with max: max(5, 3) = 5
-            assert_eq!(result.loss().steps(), 5);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(result.ok(), Some(99));
         }
 
@@ -3169,7 +3050,7 @@ mod tests {
             let result: Imperfect<String, String, ConvergenceLoss> = eh! {
                 Imperfect::<String, String, ConvergenceLoss>::Failure(
                     "the error".into(),
-                    ConvergenceLoss::new(0),
+                    ConvergenceLoss::new(0, "fixed point"),
                 )?
 
                 rescue |e| {
@@ -3177,7 +3058,7 @@ mod tests {
                 }
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 0);
+            assert_eq!(result.loss().steps_under("fixed point"), Some(0));
             assert_eq!(result.ok(), Some("rescued from: the error".to_string()));
         }
 
@@ -3201,7 +3082,7 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                     10,
-                    ConvergenceLoss::new(3),
+                    ConvergenceLoss::new(3, "fixed point"),
                 )?;
                 a + 5
 
@@ -3210,7 +3091,7 @@ mod tests {
                 }
             };
             assert!(result.is_partial());
-            assert_eq!(result.loss().steps(), 3); // loss unchanged
+            assert_eq!(result.loss().steps_under("fixed point"), Some(3)); // loss unchanged
             assert_eq!(result.ok(), Some(30)); // (10 + 5) * 2
         }
 
@@ -3219,22 +3100,22 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                     1,
-                    ConvergenceLoss::new(5),
+                    ConvergenceLoss::new(5, "fixed point"),
                 )?;
                 let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                     a + 1,
-                    ConvergenceLoss::new(3),
+                    ConvergenceLoss::new(3, "fixed point"),
                 )?;
                 b
 
                 recover |value, loss| {
-                    value + loss.steps() as i32
+                    value + loss.steps_under("fixed point").unwrap_or(0) as i32
                 }
             };
             assert!(result.is_partial());
             // ConvergenceLoss combines with max: max(5, 3) = 5
-            assert_eq!(result.loss().steps(), 5);
-            assert_eq!(result.ok(), Some(2 + 5)); // value=2, loss.steps()=5
+            assert_eq!(result.loss().steps_under("fixed point"), Some(5));
+            assert_eq!(result.ok(), Some(2 + 5)); // value=2, steps under "fixed point" = 5
         }
 
         #[test]
@@ -3256,7 +3137,7 @@ mod tests {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "boom".into(),
-                    ConvergenceLoss::new(3),
+                    ConvergenceLoss::new(3, "fixed point"),
                 )?;
                 a
 
@@ -3276,7 +3157,7 @@ mod tests {
             let partial_result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
                     10,
-                    ConvergenceLoss::new(2),
+                    ConvergenceLoss::new(2, "fixed point"),
                 )?;
                 a
 
@@ -3289,14 +3170,14 @@ mod tests {
                 }
             };
             assert!(partial_result.is_partial());
-            assert_eq!(partial_result.loss().steps(), 2);
+            assert_eq!(partial_result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(partial_result.ok(), Some(110));
 
             // Failure path: rescue runs
             let failure_result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
                     "boom".into(),
-                    ConvergenceLoss::new(5),
+                    ConvergenceLoss::new(5, "fixed point"),
                 )?;
                 _a
 
@@ -3309,7 +3190,7 @@ mod tests {
                 }
             };
             assert!(failure_result.is_partial());
-            assert_eq!(failure_result.loss().steps(), 5);
+            assert_eq!(failure_result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(failure_result.ok(), Some(-1));
         }
 
@@ -3357,7 +3238,10 @@ mod tests {
 
         #[test]
         fn partial_serializes_with_loss() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3));
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                42,
+                ConvergenceLoss::new(3, "fixed point"),
+            );
             let json = serde_json::to_value(&v).unwrap();
             assert_eq!(json["status"], "partial");
             assert!(
@@ -3370,7 +3254,7 @@ mod tests {
         #[test]
         fn failure_serializes_with_loss() {
             let v: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
             let json = serde_json::to_value(&v).unwrap();
             assert_eq!(json["status"], "failure");
         }
@@ -3386,7 +3270,10 @@ mod tests {
 
         #[test]
         fn roundtrip_partial() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3));
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                42,
+                ConvergenceLoss::new(3, "fixed point"),
+            );
             let json_str = serde_json::to_string(&v).unwrap();
             let deserialized: Imperfect<i32, String, ConvergenceLoss> =
                 serde_json::from_str(&json_str).unwrap();
@@ -3396,7 +3283,7 @@ mod tests {
         #[test]
         fn roundtrip_failure() {
             let v: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
             let json_str = serde_json::to_string(&v).unwrap();
             let deserialized: Imperfect<i32, String, ConvergenceLoss> =
                 serde_json::from_str(&json_str).unwrap();
@@ -3405,7 +3292,10 @@ mod tests {
 
         #[test]
         fn partial_not_collapsed_to_success() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3));
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                42,
+                ConvergenceLoss::new(3, "fixed point"),
+            );
             let json = serde_json::to_value(&v).unwrap();
             // Three-state semantics: Partial is NOT Success
             assert_ne!(json["status"], "success");

@@ -441,7 +441,7 @@ fn real_interval(c: Complex) -> Option<InWitness> {
 /// Membership of `re + i·im`, mapped into [`Imperfect`]:
 ///
 /// - `In`, `Out` → `Success`;
-/// - `Undecided` → `Partial`, loss = steps taken;
+/// - `Undecided` → `Partial`, loss = steps taken, under [`CRITERION`];
 /// - non-finite input → `Failure(Refused)`.
 ///
 /// A finite input too large or too small for exact `i128` arithmetic is
@@ -468,5 +468,10 @@ pub fn of_f64(
             stop: Stop::Precision,
         }),
     };
-    verdict.into_imperfect(|open| ConvergenceLoss::new(open.iterations))
+    verdict.into_imperfect(|open| ConvergenceLoss::new(open.iterations, CRITERION))
 }
+
+/// The criterion [`of_f64`]'s `ConvergenceLoss` counts steps against: what
+/// "crystal" means for a point. Its ruler, named (standing-002, rule 1).
+pub const CRITERION: &str =
+    "an exact certificate: In (cardioid, period-2 bulb, exact cycle) or Out (|z|^2 > 4)";

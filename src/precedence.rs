@@ -22,16 +22,16 @@
 //!   one. [`Precedence::outranks`] reads each error and says which side wins.
 //!
 //! ```rust
-//! use terni::{join_with, Imperfect, Outranks, Precedence};
+//! use terni::{join_with, Imperfect, Located, Outranks, Precedence};
 //!
-//! type Marks = Vec<&'static str>;
+//! type Marks = Located<Vec<&'static str>>;
 //!
 //! /// A signed order: a known twist outranks received darkness.
 //! struct TwistFirst;
 //!
 //! impl Precedence<&'static str, Marks> for TwistFirst {
 //!     fn known_twist(&self, loss: &Marks) -> bool {
-//!         loss.contains(&"twist")
+//!         loss.items().contains(&"twist")
 //!     }
 //!     fn outranks(&self, _darkness: &&'static str) -> Outranks {
 //!         Outranks::Twist
@@ -39,13 +39,13 @@
 //! }
 //!
 //! let parts: Vec<Imperfect<i32, &'static str, Marks>> = vec![
-//!     Imperfect::Failure("dark", vec!["dark"]),
-//!     Imperfect::Partial(7, vec!["twist"]),
+//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
 //! ];
 //!
 //! // The twist shows, and the darkness is still in the loss.
 //! let joined = join_with(&TwistFirst, parts);
-//! assert_eq!(joined, Imperfect::Partial(vec![7], vec!["dark", "twist"]));
+//! assert_eq!(joined, Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
 //! ```
 //!
 //! # No default
@@ -54,11 +54,11 @@
 //! implementation that would make some type an order by accident:
 //!
 //! ```compile_fail,E0277
-//! use terni::{join_with, Imperfect};
+//! use terni::{join_with, Imperfect, Located};
 //!
-//! let parts: Vec<Imperfect<i32, &'static str, Vec<&'static str>>> = vec![
-//!     Imperfect::Failure("dark", vec!["dark"]),
-//!     Imperfect::Partial(7, vec!["twist"]),
+//! let parts: Vec<Imperfect<i32, &'static str, Located<Vec<&'static str>>>> = vec![
+//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
 //! ];
 //! let _ = join_with(&(), parts);
 //! ```
@@ -74,21 +74,21 @@
 //! The control: the same call, with a signed order supplied, compiles.
 //!
 //! ```rust
-//! use terni::{join_with, Imperfect, Outranks, Precedence};
+//! use terni::{join_with, Imperfect, Located, Outranks, Precedence};
 //!
 //! struct Signed;
-//! impl Precedence<&'static str, Vec<&'static str>> for Signed {
-//!     fn known_twist(&self, loss: &Vec<&'static str>) -> bool {
-//!         loss.contains(&"twist")
+//! impl Precedence<&'static str, Located<Vec<&'static str>>> for Signed {
+//!     fn known_twist(&self, loss: &Located<Vec<&'static str>>) -> bool {
+//!         loss.items().contains(&"twist")
 //!     }
 //!     fn outranks(&self, _darkness: &&'static str) -> Outranks {
 //!         Outranks::Darkness
 //!     }
 //! }
 //!
-//! let parts: Vec<Imperfect<i32, &'static str, Vec<&'static str>>> = vec![
-//!     Imperfect::Failure("dark", vec!["dark"]),
-//!     Imperfect::Partial(7, vec!["twist"]),
+//! let parts: Vec<Imperfect<i32, &'static str, Located<Vec<&'static str>>>> = vec![
+//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
 //! ];
 //! let _ = join_with(&Signed, parts);
 //! let _side: Outranks = Outranks::Darkness;

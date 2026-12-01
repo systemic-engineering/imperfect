@@ -5,10 +5,10 @@
 #![cfg(feature = "fractal")]
 
 use terni::fractal::mandelbrot::{
-    membership, of_f64, Complex, Escape, InWitness, Open, Rational, Refused, Stop,
+    membership, of_f64, Complex, Escape, InWitness, Open, Rational, Refused, Stop, CRITERION,
 };
 use terni::fractal::{join, Darkness, Membership};
-use terni::{ConvergenceLoss, Imperfect, Loss};
+use terni::{ConvergenceLoss, Imperfect, Loss, Readings};
 
 fn q(num: i128, den: i128) -> Rational {
     Rational::new(num, den).expect("nonzero denominator")
@@ -198,7 +198,7 @@ fn a_small_budget_on_a_slow_point_is_undecided() {
                 last: int(2),
                 stop: Stop::Budget,
             }),
-            ConvergenceLoss::new(2),
+            ConvergenceLoss::new(2, CRITERION),
         )
     );
 }
@@ -366,16 +366,18 @@ fn out_sits_among_the_values_never_among_the_darknesses() {
     assert_eq!(only[0].address(), (f64::NAN.to_bits(), 0.0f64.to_bits()));
 }
 
+type Steps = Readings<usize, &'static str>;
+
 #[test]
 fn the_membership_map_is_generic_and_deliberate() {
     let undecided: Membership<&str, &str, usize> = Membership::Undecided(3);
     assert_eq!(
-        undecided.into_imperfect::<(), usize>(|steps| *steps),
-        Imperfect::Partial(Membership::Undecided(3), 3)
+        undecided.into_imperfect::<(), Steps>(|steps| Readings::one(*steps, "steps")),
+        Imperfect::Partial(Membership::Undecided(3), Readings::one(3, "steps"))
     );
     let proved_out: Membership<&str, &str, usize> = Membership::Out("escaped");
     assert_eq!(
-        proved_out.into_imperfect::<(), usize>(|_| unreachable!("decided arms are not measured")),
+        proved_out.into_imperfect::<(), Steps>(|_| unreachable!("decided arms are not measured")),
         Imperfect::Success(Membership::Out("escaped"))
     );
     let proved_in: Membership<&str, &str, usize> = Membership::In("cycle");

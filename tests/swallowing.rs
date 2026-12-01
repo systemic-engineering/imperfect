@@ -8,16 +8,20 @@
 //! known twist must outrank received darkness, collect the parts with
 //! `join_with` under a signed order instead of binding them.
 
-use terni::{eh, Imperfect};
+use terni::{eh, Imperfect, Located};
 
-type Marks = Vec<&'static str>;
+type Marks = Located<Vec<&'static str>>;
+
+fn m(xs: &[&'static str]) -> Marks {
+    Located::new(xs.to_vec())
+}
 
 fn dark() -> Imperfect<i32, &'static str, Marks> {
-    Imperfect::Failure("dark", vec!["dark"])
+    Imperfect::Failure("dark", m(&["dark"]))
 }
 
 fn twisted() -> Imperfect<i32, &'static str, Marks> {
-    Imperfect::Partial(7, vec!["twist"])
+    Imperfect::Partial(7, m(&["twist"]))
 }
 
 #[test]
@@ -29,8 +33,11 @@ fn bind_failure_swallows_a_later_twist() {
     });
 
     assert!(!ran, "the bind never runs the step after a Failure");
-    assert_eq!(result, Imperfect::Failure("dark", vec!["dark"]));
-    assert!(!result.loss().contains(&"twist"), "the twist is gone");
+    assert_eq!(result, Imperfect::Failure("dark", m(&["dark"])));
+    assert!(
+        !result.loss().items().contains(&"twist"),
+        "the twist is gone"
+    );
 }
 
 #[test]
@@ -41,8 +48,11 @@ fn eh_macro_failure_swallows_a_later_twist() {
         t
     };
 
-    assert_eq!(result, Imperfect::Failure("dark", vec!["dark"]));
-    assert!(!result.loss().contains(&"twist"), "the twist is gone");
+    assert_eq!(result, Imperfect::Failure("dark", m(&["dark"])));
+    assert!(
+        !result.loss().items().contains(&"twist"),
+        "the twist is gone"
+    );
 }
 
 #[test]
@@ -56,5 +66,5 @@ fn eh_macro_twist_before_failure_is_kept_as_loss_but_not_shown() {
         t
     };
 
-    assert_eq!(result, Imperfect::Failure("dark", vec!["twist", "dark"]));
+    assert_eq!(result, Imperfect::Failure("dark", m(&["twist", "dark"])));
 }

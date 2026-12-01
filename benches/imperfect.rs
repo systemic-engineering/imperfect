@@ -32,7 +32,10 @@ fn bench_construction(c: &mut Criterion) {
 
     group.bench_function("Imperfect::Partial", |b| {
         b.iter(|| -> Imperfect<i32, String, ConvergenceLoss> {
-            black_box(Imperfect::Partial(black_box(42), ConvergenceLoss::new(3)))
+            black_box(Imperfect::Partial(
+                black_box(42),
+                ConvergenceLoss::new(3, "fixed point"),
+            ))
         })
     });
 
@@ -40,7 +43,7 @@ fn bench_construction(c: &mut Criterion) {
         b.iter(|| -> Imperfect<i32, String, ConvergenceLoss> {
             black_box(Imperfect::Failure(
                 black_box(String::from("gone")),
-                ConvergenceLoss::new(5),
+                ConvergenceLoss::new(5, "fixed point"),
             ))
         })
     });
@@ -109,8 +112,10 @@ fn bench_eh_pipeline(c: &mut Criterion) {
     // 10 chained .eh() on Failure — short-circuit, should match Result::Err
     group.bench_function("Imperfect::eh_failure", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure(black_box(String::from("nope")), ConvergenceLoss::new(0));
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+                black_box(String::from("nope")),
+                ConvergenceLoss::new(0, "fixed point"),
+            );
             i.eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
@@ -156,17 +161,17 @@ fn bench_eh_partial(c: &mut Criterion) {
     group.bench_function("Imperfect::eh_all_partial", |b| {
         b.iter(|| {
             let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(1), ConvergenceLoss::new(1));
-            i.eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1)))
+                Imperfect::Partial(black_box(1), ConvergenceLoss::new(1, "fixed point"));
+            i.eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
         })
     });
 
@@ -178,7 +183,7 @@ fn bench_eh_partial(c: &mut Criterion) {
                 .eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3))) // loss enters
+                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point"))) // loss enters
                 .eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
                 .eh(|x| Imperfect::Success(x + 1))
@@ -206,8 +211,10 @@ fn bench_recover(c: &mut Criterion) {
 
     group.bench_function("Imperfect::recover", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure(black_box(String::from("gone")), ConvergenceLoss::new(3));
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+                black_box(String::from("gone")),
+                ConvergenceLoss::new(3, "fixed point"),
+            );
             i.recover(|_e| Imperfect::Success(black_box(0)))
         })
     });
@@ -247,15 +254,17 @@ fn bench_map(c: &mut Criterion) {
     group.bench_function("Imperfect::map_partial", |b| {
         b.iter(|| {
             let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(42), ConvergenceLoss::new(3));
+                Imperfect::Partial(black_box(42), ConvergenceLoss::new(3, "fixed point"));
             i.map(|x| x * 2)
         })
     });
 
     group.bench_function("Imperfect::map_failure", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure(black_box(String::from("gone")), ConvergenceLoss::new(3));
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+                black_box(String::from("gone")),
+                ConvergenceLoss::new(3, "fixed point"),
+            );
             i.map(|x| x * 2)
         })
     });
@@ -281,17 +290,19 @@ fn bench_compose(c: &mut Criterion) {
     group.bench_function("partial_then_partial", |b| {
         b.iter(|| {
             let a: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(1), ConvergenceLoss::new(2));
+                Imperfect::Partial(black_box(1), ConvergenceLoss::new(2, "fixed point"));
             let next: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(2), ConvergenceLoss::new(3));
+                Imperfect::Partial(black_box(2), ConvergenceLoss::new(3, "fixed point"));
             a.compose(next)
         })
     });
 
     group.bench_function("failure_shortcircuit", |b| {
         b.iter(|| {
-            let a: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure(black_box(String::from("nope")), ConvergenceLoss::new(1));
+            let a: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+                black_box(String::from("nope")),
+                ConvergenceLoss::new(1, "fixed point"),
+            );
             let next: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(2));
             a.compose(next)
         })
@@ -330,14 +341,14 @@ fn bench_eh_context(c: &mut Criterion) {
             let mut val = eh
                 .eh(Imperfect::<i32, String, _>::Partial(
                     black_box(1),
-                    ConvergenceLoss::new(1),
+                    ConvergenceLoss::new(1, "fixed point"),
                 ))
                 .unwrap();
             for _ in 0..9 {
                 val = eh
                     .eh(Imperfect::<i32, String, _>::Partial(
                         val + 1,
-                        ConvergenceLoss::new(1),
+                        ConvergenceLoss::new(1, "fixed point"),
                     ))
                     .unwrap();
             }
@@ -357,13 +368,13 @@ fn bench_loss_types(c: &mut Criterion) {
 
     // ConvergenceLoss
     group.bench_function("ConvergenceLoss::new", |b| {
-        b.iter(|| black_box(ConvergenceLoss::new(black_box(42))))
+        b.iter(|| black_box(ConvergenceLoss::new(black_box(42), "fixed point")))
     });
 
     group.bench_function("ConvergenceLoss::combine", |b| {
         b.iter(|| {
-            let a = ConvergenceLoss::new(black_box(3));
-            let b_val = ConvergenceLoss::new(black_box(7));
+            let a = ConvergenceLoss::new(black_box(3), "fixed point");
+            let b_val = ConvergenceLoss::new(black_box(7), "fixed point");
             a.combine(b_val)
         })
     });
@@ -383,13 +394,13 @@ fn bench_loss_types(c: &mut Criterion) {
 
     // RoutingLoss
     group.bench_function("RoutingLoss::new", |b| {
-        b.iter(|| black_box(RoutingLoss::new(black_box(1.5), black_box(0.3))))
+        b.iter(|| black_box(RoutingLoss::new(black_box(1.5), black_box(0.3), "router")))
     });
 
     group.bench_function("RoutingLoss::combine", |b| {
         b.iter(|| {
-            let a = RoutingLoss::new(1.5, 0.3);
-            let b_val = RoutingLoss::new(2.1, 0.1);
+            let a = RoutingLoss::new(1.5, 0.3, "router");
+            let b_val = RoutingLoss::new(2.1, 0.1, "router");
             a.combine(b_val)
         })
     });

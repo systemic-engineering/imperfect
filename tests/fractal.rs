@@ -13,7 +13,7 @@ use std::convert::Infallible;
 use terni::fractal::{
     darkness_laws, join, twist_laws, Darkness, Darknesses, Joined, KindOrder, TwistOrder,
 };
-use terni::Imperfect;
+use terni::{Imperfect, Located};
 
 // --- Darkness impls under test -------------------------------------------
 
@@ -112,7 +112,7 @@ type Lit = Imperfect<i32, Infallible, Marks>;
 
 fn twisted(part: &Lit) -> bool {
     match part {
-        Imperfect::Partial(_, loss) => loss.contains(&"twist"),
+        Imperfect::Partial(_, loss) => loss.items().contains(&"twist"),
         // A twist can also be read from a value: 42 is marked.
         Imperfect::Success(v) => *v == 42,
         Imperfect::Failure(never, _) => match *never {},
@@ -283,15 +283,19 @@ fn the_darkness_counter_never_falls_across_joins() {
 
 // --- The fractal join: nothing hidden is dropped -------------------------
 
-type Marks = Vec<&'static str>;
+type Marks = Located<Vec<&'static str>>;
+
+fn m(xs: &[&'static str]) -> Marks {
+    Located::new(xs.to_vec())
+}
 type Part = Imperfect<i32, Hole, Marks>;
 
 fn mixed() -> Vec<Part> {
     vec![
         Imperfect::Success(1),
-        Imperfect::Partial(2, vec!["l"]),
-        Imperfect::Failure(hole("e1", Kind::Received), vec![]),
-        Imperfect::Failure(hole("e2", Kind::Paradox), vec![]),
+        Imperfect::Partial(2, m(&["l"])),
+        Imperfect::Failure(hole("e1", Kind::Received), m(&[])),
+        Imperfect::Failure(hole("e2", Kind::Paradox), m(&[])),
     ]
 }
 
@@ -301,7 +305,7 @@ fn join_keeps_every_value_every_darkness_and_the_loss() {
 
     assert_eq!(
         joined.values(),
-        &[Imperfect::Success(1), Imperfect::Partial(2, vec!["l"])]
+        &[Imperfect::Success(1), Imperfect::Partial(2, m(&["l"]))]
     );
     assert_eq!(joined.zoom().count(), 2);
     assert_eq!(
@@ -312,7 +316,7 @@ fn join_keeps_every_value_every_darkness_and_the_loss() {
         joined.zoom().get(&("e2", Kind::Paradox)),
         Some(&hole("e2", Kind::Paradox))
     );
-    assert_eq!(joined.loss(), &vec!["l"]);
+    assert_eq!(joined.loss(), &m(&["l"]));
     assert_eq!(joined.darkness_count(), 2);
 }
 
@@ -326,11 +330,11 @@ fn view_under_two_orders_shows_different_things_over_identical_data() {
 
     assert_eq!(
         paradox,
-        Imperfect::Failure(vec![&hole("e2", Kind::Paradox)], vec!["l"])
+        Imperfect::Failure(vec![&hole("e2", Kind::Paradox)], m(&["l"]))
     );
     assert_eq!(
         received,
-        Imperfect::Failure(vec![&hole("e1", Kind::Received)], vec!["l"])
+        Imperfect::Failure(vec![&hole("e1", Kind::Received)], m(&["l"]))
     );
     assert_ne!(paradox, received);
     // The view is a projection: the kept data did not move.
@@ -343,11 +347,11 @@ fn view_without_darkness_shows_the_values() {
     assert_eq!(clean.view(&ParadoxFirst), Imperfect::Success(vec![&1, &2]));
 
     let partial: Joined<i32, Hole, Marks> =
-        join(vec![Imperfect::Success(1), Imperfect::Partial(2, vec![])]);
+        join(vec![Imperfect::Success(1), Imperfect::Partial(2, m(&[]))]);
     // Partial is sticky, even with zero loss.
     assert_eq!(
         partial.view(&ParadoxFirst),
-        Imperfect::Partial(vec![&1, &2], vec![])
+        Imperfect::Partial(vec![&1, &2], m(&[]))
     );
 
     let nothing: Joined<i32, Hole, Marks> = Joined::empty();
@@ -357,15 +361,15 @@ fn view_without_darkness_shows_the_values() {
 #[test]
 fn view_shows_every_member_of_the_top_kind() {
     let joined: Joined<i32, Hole, Marks> = join(vec![
-        Imperfect::Failure(hole("c", Kind::Paradox), vec![]),
-        Imperfect::Failure(hole("b", Kind::Received), vec![]),
-        Imperfect::Failure(hole("a", Kind::Paradox), vec![]),
+        Imperfect::Failure(hole("c", Kind::Paradox), m(&[])),
+        Imperfect::Failure(hole("b", Kind::Received), m(&[])),
+        Imperfect::Failure(hole("a", Kind::Paradox), m(&[])),
     ]);
     assert_eq!(
         joined.view(&ParadoxFirst),
         Imperfect::Failure(
             vec![&hole("a", Kind::Paradox), &hole("c", Kind::Paradox)],
-            vec![]
+            m(&[])
         )
     );
 }
@@ -385,11 +389,11 @@ fn joined_join_is_associative_and_join_of_parts_is_the_fold() {
 // --- Twists are twisted light, never darkness ---------------------------
 
 fn dark() -> Part {
-    Imperfect::Failure(hole("dark", Kind::Paradox), vec!["cost"])
+    Imperfect::Failure(hole("dark", Kind::Paradox), m(&["cost"]))
 }
 
 fn twist() -> Part {
-    Imperfect::Partial(7, vec!["twist"])
+    Imperfect::Partial(7, m(&["twist"]))
 }
 
 #[test]
@@ -399,7 +403,7 @@ fn a_known_twist_shows_over_darkness_in_either_order() {
         match joined.view(&TwistOverDark) {
             Imperfect::Partial(values, loss) => {
                 assert_eq!(values, vec![&7]);
-                assert!(loss.contains(&"twist") && loss.contains(&"cost"));
+                assert!(loss.items().contains(&"twist") && loss.items().contains(&"cost"));
             }
             other => panic!("the twist must show, got {other:?}"),
         }
@@ -416,7 +420,7 @@ fn a_twist_read_from_a_value_shows_as_partial() {
     let joined = join(vec![dark(), Imperfect::Success(42)]);
     assert_eq!(
         joined.view(&TwistOverDark),
-        Imperfect::Partial(vec![&42], vec!["cost"])
+        Imperfect::Partial(vec![&42], m(&["cost"]))
     );
 }
 
@@ -425,7 +429,7 @@ fn darkness_shows_when_the_order_ranks_it_above_the_twist() {
     let joined = join(vec![twist(), dark()]);
     assert_eq!(
         joined.view(&DarkOverTwist),
-        Imperfect::Failure(vec![&hole("dark", Kind::Paradox)], vec!["twist", "cost"])
+        Imperfect::Failure(vec![&hole("dark", Kind::Paradox)], m(&["twist", "cost"]))
     );
 }
 
@@ -441,7 +445,7 @@ fn the_twist_law_helper_holds_for_both_signings() {
         twist(),
         dark(),
         Imperfect::Success(1),
-        Imperfect::Failure(hole("r", Kind::Received), vec![]),
+        Imperfect::Failure(hole("r", Kind::Received), m(&[])),
         Imperfect::Success(42),
     ];
     assert_eq!(twist_laws(&parts, &TwistOverDark), Ok(()));
@@ -458,5 +462,5 @@ fn into_parts_returns_everything_kept() {
     let (values, dark, loss) = join(mixed()).into_parts();
     assert_eq!(values.len(), 2);
     assert_eq!(dark.count(), 2);
-    assert_eq!(loss, vec!["l"]);
+    assert_eq!(loss, m(&["l"]));
 }
