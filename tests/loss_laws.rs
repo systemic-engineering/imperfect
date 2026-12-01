@@ -71,9 +71,9 @@ every_loss! {
     located_btree_set ["Located<BTreeSet>"]: Located<BTreeSet<u8>> = Located::new(BTreeSet::from([1]));
     located_string ["Located<String>"]: Located<String> = Located::new(String::from("a"));
     readings ["Readings"]: Readings<u32, &'static str> = Readings::one(3, "ruler");
-    convergence ["ConvergenceLoss"]: ConvergenceLoss = ConvergenceLoss::new(3);
+    convergence ["ConvergenceLoss"]: ConvergenceLoss = ConvergenceLoss::new(3, "fixed point");
     aperture ["ApertureLoss"]: ApertureLoss = ApertureLoss::new(vec![1], 4);
-    routing ["RoutingLoss"]: RoutingLoss = RoutingLoss::new(1.0, 0.5);
+    routing ["RoutingLoss"]: RoutingLoss = RoutingLoss::new(1.0, 0.5, "router");
     transparency ["Transparency"]: Transparency<u8> = Transparency::opaque(
         1,
         terni::PropertyVerdict::Fail(terni::Diagnostic::new("x")),

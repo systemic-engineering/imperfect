@@ -53,7 +53,7 @@
 //! ```rust
 //! use std::convert::Infallible;
 //! use terni::fractal::{join, Darkness, KindOrder, TwistOrder};
-//! use terni::Imperfect;
+//! use terni::{Imperfect, Located, Loss};
 //!
 //! #[derive(Clone, Debug, PartialEq)]
 //! struct Hole { at: &'static str, deep: bool }
@@ -69,17 +69,17 @@
 //!     type Kind = bool;
 //!     fn kind(&self, d: &Hole) -> bool { d.deep }
 //! }
-//! impl TwistOrder<i32, Hole, Vec<&'static str>> for DeepFirst {
+//! impl TwistOrder<i32, Hole, Located<Vec<&'static str>>> for DeepFirst {
 //!     // This order names no twist, and says so.
-//!     fn known_twist(&self, _part: &Imperfect<i32, Infallible, Vec<&'static str>>) -> Option<bool> {
+//!     fn known_twist(&self, _part: &Imperfect<i32, Infallible, Located<Vec<&'static str>>>) -> Option<bool> {
 //!         None
 //!     }
 //! }
 //!
 //! let joined = join(vec![
-//!     Imperfect::<i32, Hole, Vec<&str>>::Success(1),
-//!     Imperfect::Failure(Hole { at: "x", deep: false }, vec![]),
-//!     Imperfect::Failure(Hole { at: "y", deep: true }, vec![]),
+//!     Imperfect::<i32, Hole, Located<Vec<&str>>>::Success(1),
+//!     Imperfect::Failure(Hole { at: "x", deep: false }, Loss::zero()),
+//!     Imperfect::Failure(Hole { at: "y", deep: true }, Loss::zero()),
 //! ]);
 //!
 //! // Everything is kept.
@@ -88,7 +88,7 @@
 //! // What shows is the caller's projection.
 //! assert_eq!(
 //!     joined.view(&DeepFirst),
-//!     Imperfect::Failure(vec![&Hole { at: "y", deep: true }], vec![]),
+//!     Imperfect::Failure(vec![&Hole { at: "y", deep: true }], Loss::zero()),
 //! );
 //! ```
 //!
@@ -96,7 +96,7 @@
 //!
 //! ```compile_fail,E0277
 //! use terni::fractal::{join, Darkness};
-//! use terni::Imperfect;
+//! use terni::{Imperfect, Located, Loss};
 //!
 //! #[derive(Clone, Debug, PartialEq)]
 //! struct Hole(u8);
@@ -105,13 +105,13 @@
 //!     fn address(&self) -> u8 { self.0 }
 //! }
 //!
-//! let joined = join(vec![Imperfect::<i32, Hole, Vec<u8>>::Failure(Hole(1), vec![])]);
+//! let joined = join(vec![Imperfect::<i32, Hole, Located<Vec<u8>>>::Failure(Hole(1), Loss::zero())]);
 //! let _ = joined.view(&());
 //! ```
 
 use std::convert::Infallible;
 
-use crate::{Imperfect, Loss};
+use crate::{Imperfect, Located, Loss};
 
 pub mod mandelbrot;
 
@@ -517,7 +517,7 @@ where
     }
 
     // The view depends only on the parts: order and grouping do not move it.
-    let fail = |e: &E| Imperfect::<(), E, u64>::Failure(e.clone(), 0);
+    let fail = |e: &E| Imperfect::<(), E, Located<Vec<()>>>::Failure(e.clone(), Loss::zero());
     let forward = join(samples.iter().map(fail));
     let backward = join(samples.iter().rev().map(fail));
     let (left, right) = samples.split_at(samples.len() / 2);

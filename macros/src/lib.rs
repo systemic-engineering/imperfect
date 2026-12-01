@@ -214,7 +214,7 @@ fn parse_stmts_from_stream(stream: TokenStream2) -> syn::Result<Vec<Stmt>> {
 /// fn process(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 ///     eh! {
 ///         let a = Imperfect::<i32, String, ConvergenceLoss>::Success(input)?;
-///         let b = Imperfect::Partial(a + 1, ConvergenceLoss::new(3))?;
+///         let b = Imperfect::Partial(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
 ///         b + 1
 ///     }
 /// }

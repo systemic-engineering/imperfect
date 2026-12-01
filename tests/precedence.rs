@@ -6,21 +6,25 @@
 
 use std::cell::Cell;
 
-use terni::{join_with, Imperfect, Loss, Outranks, Precedence};
+use terni::{join_with, Imperfect, Located, Loss, Outranks, Precedence, Readings};
 
-type Marks = Vec<&'static str>;
+type Marks = Located<Vec<&'static str>>;
+
+fn m(xs: &[&'static str]) -> Marks {
+    Located::new(xs.to_vec())
+}
 type Part = Imperfect<i32, &'static str, Marks>;
 
 fn dark() -> Part {
-    Imperfect::Failure("dark", vec!["dark"])
+    Imperfect::Failure("dark", m(&["dark"]))
 }
 
 fn twisted() -> Part {
-    Imperfect::Partial(7, vec!["twist"])
+    Imperfect::Partial(7, m(&["twist"]))
 }
 
 fn plain() -> Part {
-    Imperfect::Partial(3, vec!["plain"])
+    Imperfect::Partial(3, m(&["plain"]))
 }
 
 fn clean() -> Part {
@@ -28,7 +32,7 @@ fn clean() -> Part {
 }
 
 fn marks_twist(loss: &Marks) -> bool {
-    loss.contains(&"twist")
+    loss.items().contains(&"twist")
 }
 
 /// Signed order: a known twist outranks received darkness.
@@ -78,13 +82,13 @@ impl Precedence<&'static str, Marks> for DeepDarknessFirst {
 #[test]
 fn twist_first_shows_the_twist_after_darkness() {
     let joined = join_with(&TwistFirst, [dark(), twisted()]);
-    assert_eq!(joined, Imperfect::Partial(vec![7], vec!["dark", "twist"]));
+    assert_eq!(joined, Imperfect::Partial(vec![7], m(&["dark", "twist"])));
 }
 
 #[test]
 fn twist_first_shows_the_twist_before_darkness() {
     let joined = join_with(&TwistFirst, [twisted(), dark()]);
-    assert_eq!(joined, Imperfect::Partial(vec![7], vec!["twist", "dark"]));
+    assert_eq!(joined, Imperfect::Partial(vec![7], m(&["twist", "dark"])));
 }
 
 #[test]
@@ -92,7 +96,10 @@ fn twist_first_keeps_the_darkness_in_the_loss() {
     for parts in [[dark(), twisted()], [twisted(), dark()]] {
         let joined = join_with(&TwistFirst, parts);
         assert!(joined.is_partial());
-        assert!(joined.loss().contains(&"dark"), "darkness kept: {joined:?}");
+        assert!(
+            joined.loss().items().contains(&"dark"),
+            "darkness kept: {joined:?}"
+        );
         assert!(marks_twist(&joined.loss()), "twist visible: {joined:?}");
     }
 }
@@ -104,13 +111,13 @@ fn twist_first_keeps_the_darkness_in_the_loss() {
 #[test]
 fn darkness_first_shows_the_darkness_after_a_twist() {
     let joined = join_with(&DarknessFirst, [twisted(), dark()]);
-    assert_eq!(joined, Imperfect::Failure("dark", vec!["twist", "dark"]));
+    assert_eq!(joined, Imperfect::Failure("dark", m(&["twist", "dark"])));
 }
 
 #[test]
 fn darkness_first_shows_the_darkness_before_a_twist() {
     let joined = join_with(&DarknessFirst, [dark(), twisted()]);
-    assert_eq!(joined, Imperfect::Failure("dark", vec!["dark", "twist"]));
+    assert_eq!(joined, Imperfect::Failure("dark", m(&["dark", "twist"])));
 }
 
 #[test]
@@ -125,15 +132,15 @@ fn the_order_is_the_callers_not_ternis() {
 
 #[test]
 fn an_order_may_read_the_darkness() {
-    let deep: Part = Imperfect::Failure("deep", vec!["deep"]);
+    let deep: Part = Imperfect::Failure("deep", m(&["deep"]));
     let joined = join_with(&DeepDarknessFirst, [dark(), twisted(), deep]);
     assert_eq!(
         joined,
-        Imperfect::Failure("deep", vec!["dark", "twist", "deep"])
+        Imperfect::Failure("deep", m(&["dark", "twist", "deep"]))
     );
 
     let shallow = join_with(&DeepDarknessFirst, [dark(), twisted()]);
-    assert_eq!(shallow, Imperfect::Partial(vec![7], vec!["dark", "twist"]));
+    assert_eq!(shallow, Imperfect::Partial(vec![7], m(&["dark", "twist"])));
 }
 
 // ---------------------------------------------------------------------------
@@ -156,11 +163,11 @@ impl Precedence<&'static str, Marks> for Counting<'_> {
 #[test]
 fn without_a_twist_the_first_darkness_shows_and_the_order_is_not_asked() {
     let asked = Cell::new(0);
-    let other: Part = Imperfect::Failure("other", vec!["other"]);
+    let other: Part = Imperfect::Failure("other", m(&["other"]));
     let joined = join_with(&Counting(&asked), [plain(), dark(), other]);
     assert_eq!(
         joined,
-        Imperfect::Failure("dark", vec!["plain", "dark", "other"])
+        Imperfect::Failure("dark", m(&["plain", "dark", "other"]))
     );
     assert_eq!(asked.get(), 0);
 }
@@ -168,14 +175,14 @@ fn without_a_twist_the_first_darkness_shows_and_the_order_is_not_asked() {
 #[test]
 fn twist_outranking_every_darkness_keeps_every_value() {
     let asked = Cell::new(0);
-    let other: Part = Imperfect::Failure("other", vec!["other"]);
+    let other: Part = Imperfect::Failure("other", m(&["other"]));
     let joined = join_with(
         &Counting(&asked),
         [clean(), dark(), twisted(), other, plain()],
     );
     assert_eq!(
         joined,
-        Imperfect::Partial(vec![1, 7, 3], vec!["dark", "twist", "other", "plain"])
+        Imperfect::Partial(vec![1, 7, 3], m(&["dark", "twist", "other", "plain"]))
     );
     assert_eq!(asked.get(), 2, "asked once per darkness");
 }
@@ -194,15 +201,15 @@ fn nothing_to_join_is_success() {
 
 #[test]
 fn partial_is_sticky_even_with_zero_loss() {
-    let unsettled: Part = Imperfect::Partial(2, vec![]);
+    let unsettled: Part = Imperfect::Partial(2, m(&[]));
     let joined = join_with(&DarknessFirst, [clean(), unsettled]);
-    assert_eq!(joined, Imperfect::Partial(vec![1, 2], vec![]));
+    assert_eq!(joined, Imperfect::Partial(vec![1, 2], m(&[])));
 }
 
 #[test]
 fn a_twist_without_darkness_is_partial() {
     let joined = join_with(&DarknessFirst, [clean(), twisted()]);
-    assert_eq!(joined, Imperfect::Partial(vec![1, 7], vec!["twist"]));
+    assert_eq!(joined, Imperfect::Partial(vec![1, 7], m(&["twist"])));
 }
 
 #[test]
@@ -226,7 +233,7 @@ fn combined(parts: &[Part]) -> Marks {
 /// Every sequence of up to three parts drawn from the five shapes.
 fn sequences() -> Vec<Vec<Part>> {
     let shapes: [fn() -> Part; 5] = [clean, plain, twisted, dark, || {
-        Imperfect::Failure("deep", vec!["deep"])
+        Imperfect::Failure("deep", m(&["deep"]))
     }];
     let mut out: Vec<Vec<Part>> = vec![vec![]];
     for len in 1..=3 {
@@ -312,12 +319,14 @@ fn loss_law_identity_join_of_one_is_that_part() {
 #[test]
 fn loss_law_associative_on_count_loss() {
     // Joining in two halves and joining all at once keep the same loss,
-    // because Loss::combine is associative.
-    type Counted = Imperfect<i32, &'static str, u64>;
+    // because Loss::combine is associative. The readings are joined, never
+    // netted: the sum is asked for by name, under one ruler.
+    type Counts = Readings<u64, &'static str>;
+    type Counted = Imperfect<i32, &'static str, Counts>;
     struct Twist3;
-    impl Precedence<&'static str, u64> for Twist3 {
-        fn known_twist(&self, loss: &u64) -> bool {
-            *loss == 3
+    impl Precedence<&'static str, Counts> for Twist3 {
+        fn known_twist(&self, loss: &Counts) -> bool {
+            loss.iter().any(|(n, _)| *n == 3)
         }
         fn outranks(&self, _darkness: &&'static str) -> Outranks {
             Outranks::Twist
@@ -325,14 +334,15 @@ fn loss_law_associative_on_count_loss() {
     }
     let parts = || -> Vec<Counted> {
         vec![
-            Imperfect::Partial(1, 2),
-            Imperfect::Failure("dark", 5),
-            Imperfect::Partial(2, 3),
+            Imperfect::Partial(1, Readings::one(2, "count")),
+            Imperfect::Failure("dark", Readings::one(5, "count")),
+            Imperfect::Partial(2, Readings::one(3, "count")),
         ]
     };
     let whole = join_with(&Twist3, parts()).loss();
     let left = join_with(&Twist3, parts().into_iter().take(2)).loss();
     let right = join_with(&Twist3, parts().into_iter().skip(2)).loss();
     assert_eq!(whole, left.combine(right));
-    assert_eq!(whole, 10);
+    assert_eq!(whole.len(), 3);
+    assert_eq!(whole.sum_under(&"count"), Some(10));
 }

@@ -1,8 +1,19 @@
 //! Losses that carry their ruler, and located losses with an absorbing total.
 //!
-//! Stub (🔴): the shapes exist so the laws can name them; the values are
-//! wrong on purpose. `Located::total()` is its `zero()` (as `Vec`'s was), and
-//! `Readings::combine` nets two readings under one ruler.
+//! Standing order 002, rule 1: no number without its ruler. Rule 3: no
+//! number as a gate. A loss here is one of two shapes:
+//!
+//! - **Located** ([`Located`]): the items that locate what was lost (events,
+//!   addresses, names), and a flag for "everything". `total()` is the flag,
+//!   never the empty collection, so a total loss never reads as no loss.
+//! - **Read** ([`Readings`]): values, each under the ruler it was taken in.
+//!   `combine` is the union of readings. It never adds two values, not even
+//!   under one ruler: an event is not a gauge. A sum under one ruler is a
+//!   derived magnitude, asked for by name ([`Readings::sum_under`]), and it
+//!   is `None` when the readings mix rulers.
+//!
+//! Both follow prism's precedent (`Tail { opaque }`, `Sampled { total }`):
+//! the absorbing total is a flag, and a combine with it is total.
 
 use crate::Loss;
 use std::collections::{BTreeSet, HashSet};
@@ -63,7 +74,20 @@ impl Items for String {
 
 /// A located loss: the items that locate what was lost, and whether
 /// everything was.
+///
+/// `zero()` is no item and not everything. `total()` is everything, located
+/// or not; it absorbs under `combine` (the located items are subsumed by
+/// "everything"). `combine` otherwise unites the items ([`Items::unite`]).
+///
+/// ```rust
+/// use terni::{Located, Loss};
+///
+/// let lost = Located::new(vec!["a"]).combine(Located::new(vec!["b"]));
+/// assert_eq!(lost.items(), &vec!["a", "b"]);
+/// assert!(!Located::<Vec<&str>>::total().is_zero());
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Located<C> {
     items: C,
     all: bool,
@@ -98,7 +122,10 @@ impl<C: Items> Loss for Located<C> {
     }
 
     fn total() -> Self {
-        Located::new(C::default())
+        Located {
+            items: C::default(),
+            all: true,
+        }
     }
 
     fn is_zero(&self) -> bool {
@@ -106,14 +133,20 @@ impl<C: Items> Loss for Located<C> {
     }
 
     fn combine(mut self, other: Self) -> Self {
+        if self.all || other.all {
+            return Self::total();
+        }
         self.items.unite(other.items);
-        self.all = self.all || other.all;
         self
     }
 }
 
 /// One value taken under a named ruler.
+///
+/// What [`Metric::distance_to`](crate::Metric::distance_to) returns: a
+/// distance is a number, and a number names its ruler.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Measured<V, R> {
     /// The value.
     pub value: V,
@@ -130,7 +163,26 @@ impl<V, R> Measured<V, R> {
 
 /// A located set of readings, each a value under its ruler, and whether
 /// everything was lost.
+///
+/// `R` is the ruler's identity: the metric, threshold or horizon a value was
+/// taken in, and who chose it. terni keeps it generic (prism uses its `Oid`).
+///
+/// `combine` is the union of readings, in order, and keeps an equal reading
+/// twice (two events, not one gauge). It never adds two values. `total()`
+/// is everything, read or not; it absorbs.
+///
+/// ```rust
+/// use terni::{Loss, Readings};
+///
+/// let r = Readings::one(2, "bits").combine(Readings::one(3, "bits"));
+/// assert_eq!(r.len(), 2);                 // joined, not netted
+/// assert_eq!(r.sum_under(&"bits"), Some(5)); // a sum only when asked
+///
+/// let mixed = r.combine(Readings::one(1, "nats"));
+/// assert_eq!(mixed.sum_under(&"bits"), None); // never across rulers
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Readings<V, R> {
     readings: Vec<(V, R)>,
     all: bool,
@@ -179,18 +231,38 @@ impl<V, R> Readings<V, R> {
         self.all
     }
 
-    /// The sum of the readings under `ruler`.
-    pub fn sum_under(&self, _ruler: &R) -> Option<V>
+    /// Add one more reading.
+    pub fn read(mut self, value: V, ruler: R) -> Self {
+        self.readings.push((value, ruler));
+        self
+    }
+
+    /// The sum of the readings, if every one was taken under `ruler`.
+    ///
+    /// A derived magnitude, never what `combine` does. `None` when the
+    /// readings mix rulers or name another one, when there is no reading,
+    /// and when everything was lost (no finite sum names that).
+    pub fn sum_under(&self, ruler: &R) -> Option<V>
     where
         V: Clone + Add<Output = V>,
+        R: PartialEq,
     {
-        let mut it = self.readings.iter().map(|(v, _)| v.clone());
-        let first = it.next()?;
-        Some(it.fold(first, |a, b| a + b))
+        if self.all || self.readings.iter().any(|(_, r)| r != ruler) {
+            return None;
+        }
+        let mut values = self.readings.iter().map(|(v, _)| v.clone());
+        let first = values.next()?;
+        Some(values.fold(first, |a, b| a + b))
     }
 }
 
-impl<V: Clone + Add<Output = V>, R: Clone + PartialEq> Loss for Readings<V, R> {
+impl<V, R> From<Measured<V, R>> for Readings<V, R> {
+    fn from(m: Measured<V, R>) -> Self {
+        Readings::one(m.value, m.ruler)
+    }
+}
+
+impl<V: Clone, R: Clone> Loss for Readings<V, R> {
     fn zero() -> Self {
         Self::default()
     }
@@ -207,13 +279,10 @@ impl<V: Clone + Add<Output = V>, R: Clone + PartialEq> Loss for Readings<V, R> {
     }
 
     fn combine(mut self, other: Self) -> Self {
-        for (v, r) in other.readings {
-            match self.readings.iter_mut().find(|(_, s)| *s == r) {
-                Some(slot) => slot.0 = slot.0.clone() + v,
-                None => self.readings.push((v, r)),
-            }
+        if self.all || other.all {
+            return Self::total();
         }
-        self.all = self.all || other.all;
+        self.readings.extend(other.readings);
         self
     }
 }
