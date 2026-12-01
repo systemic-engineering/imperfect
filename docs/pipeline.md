@@ -35,10 +35,10 @@ The function introduced loss. It carries forward.
 use terni::{Imperfect, ConvergenceLoss};
 
 let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3)));
+    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point")));
 
 assert!(result.is_partial());
-assert_eq!(result.loss().steps(), 3);
+assert_eq!(result.loss().steps_under("fixed point"), Some(3));
 ```
 
 ### Partial x Partial = Partial (combined)
@@ -48,11 +48,11 @@ Both sides had loss. Losses combine.
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3))
-    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(5)));
+let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point"))
+    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(5, "fixed point")));
 
 assert!(result.is_partial());
-assert_eq!(result.loss().steps(), 5);  // max(3, 5) for ConvergenceLoss
+assert_eq!(result.loss().steps_under("fixed point"), Some(5));  // readings 3 and 5 kept; the furthest is 5
 ```
 
 ### Anything x Failure = Failure (loss carried)
@@ -63,18 +63,18 @@ Failure short-circuits. If the input is `Failure(E, L)`, `f` is never called —
 use terni::{Imperfect, ConvergenceLoss};
 
 // Failure input: f is never called, carried loss preserved
-let result = Imperfect::<i32, String, ConvergenceLoss>::Failure("gone".into(), ConvergenceLoss::new(4))
+let result = Imperfect::<i32, String, ConvergenceLoss>::Failure("gone".into(), ConvergenceLoss::new(4, "fixed point"))
     .eh(|x| Imperfect::Success(x + 1));
 
 assert!(result.is_err());
-assert_eq!(result.loss().steps(), 4);  // carried loss, not total()
+assert_eq!(result.loss().steps_under("fixed point"), Some(4));  // carried loss, not total()
 
 // Partial then failure: losses combine
-let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3))
-    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(5)));
+let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point"))
+    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(5, "fixed point")));
 
 assert!(result.is_err());
-assert_eq!(result.loss().steps(), 5);  // max(3, 5) for ConvergenceLoss
+assert_eq!(result.loss().steps_under("fixed point"), Some(5));  // readings 3 and 5 kept; the furthest is 5
 ```
 
 ## Chaining
@@ -87,14 +87,14 @@ use terni::{Imperfect, ConvergenceLoss};
 fn validate(input: &str) -> Imperfect<i32, String, ConvergenceLoss> {
     match input.parse::<i32>() {
         Ok(n) if n > 0 => Imperfect::Success(n),
-        Ok(n) => Imperfect::Partial(n.abs(), ConvergenceLoss::new(1)),  // corrected sign
+        Ok(n) => Imperfect::Partial(n.abs(), ConvergenceLoss::new(1, "fixed point")),  // corrected sign
         Err(_) => Imperfect::Failure(format!("not a number: {}", input), ConvergenceLoss::zero()),
     }
 }
 
 fn normalize(n: i32) -> Imperfect<i32, String, ConvergenceLoss> {
     if n > 100 {
-        Imperfect::Partial(100, ConvergenceLoss::new(1))  // clamped
+        Imperfect::Partial(100, ConvergenceLoss::new(1, "fixed point"))  // clamped
     } else {
         Imperfect::Success(n)
     }
@@ -111,7 +111,7 @@ let result = validate("-150")
 
 assert!(result.is_partial());
 assert_eq!(result.ok(), Some(1.0));
-assert_eq!(result.loss().steps(), 1);  // max(1, 1) = 1 — sign corrected + clamped
+assert_eq!(result.loss().steps_under("fixed point"), Some(1));  // readings 1 and 1 kept; the furthest is 1 — sign corrected + clamped
 ```
 
 ## Recovery
@@ -122,12 +122,12 @@ assert_eq!(result.loss().steps(), 1);  // max(1, 1) = 1 — sign corrected + cla
 use terni::{Imperfect, ConvergenceLoss};
 
 let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(3)))
+    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(3, "fixed point")))
     .recover(|_e| Imperfect::Success(0));
 
 assert!(result.is_partial());  // never Success — the failure was real
 assert_eq!(result.ok(), Some(0));
-assert_eq!(result.loss().steps(), 3);  // cost survives
+assert_eq!(result.loss().steps_under("fixed point"), Some(3));  // cost survives
 ```
 
 `.unwrap_or()` and `.unwrap_or_else()` are shorthand for recovery with a default:
@@ -136,12 +136,12 @@ assert_eq!(result.loss().steps(), 3);  // cost survives
 use terni::{Imperfect, ConvergenceLoss};
 
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+    Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 
 let recovered = failed.unwrap_or(0);
 assert!(recovered.is_partial());
 assert_eq!(recovered.ok(), Some(0));
-assert_eq!(recovered.loss().steps(), 5);
+assert_eq!(recovered.loss().steps_under("fixed point"), Some(5));
 ```
 
 Success and Partial pass through `.recover()`, `.unwrap_or()`, and `.unwrap_or_else()` unchanged.

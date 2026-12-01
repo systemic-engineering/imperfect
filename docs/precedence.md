@@ -7,13 +7,13 @@ Which outcome is visible when several results are collected. The order is a para
 `.eh()` and `eh!` are sequential and short-circuit. After a `Failure`, nothing later runs:
 
 ```rust
-use terni::Imperfect;
+use terni::{Imperfect, Located};
 
-let dark: Imperfect<i32, &str, Vec<&str>> = Imperfect::Failure("dark", vec!["dark"]);
-let result = dark.eh(|_| Imperfect::Partial(7, vec!["twist"]));
+let dark: Imperfect<i32, &str, Located<Vec<&str>>> = Imperfect::Failure("dark", Located::new(vec!["dark"]));
+let result = dark.eh(|_| Imperfect::Partial(7, Located::new(vec!["twist"])));
 
 // The later Partial was never seen. Its twist is gone.
-assert_eq!(result, Imperfect::Failure("dark", vec!["dark"]));
+assert_eq!(result, Imperfect::Failure("dark", Located::new(vec!["dark"])));
 ```
 
 That is right for a bind, because there is no value to feed the next step. It is wrong when the results already exist and the question is *which one to show*. If a later part carries something the caller knows about (a known twist), the bind hides it behind the first darkness. `tests/swallowing.rs` pins this behaviour down. `eh!` has not changed.
@@ -48,28 +48,28 @@ pub fn join_with<T, E, L: Loss, P: Precedence<E, L> + ?Sized>(
 ## Two signed orders, two answers
 
 ```rust
-use terni::{join_with, Imperfect, Outranks, Precedence};
+use terni::{join_with, Imperfect, Located, Outranks, Precedence};
 
-type Marks = Vec<&'static str>;
+type Marks = Located<Vec<&'static str>>;
 
 struct TwistFirst;
 impl Precedence<&'static str, Marks> for TwistFirst {
-    fn known_twist(&self, loss: &Marks) -> bool { loss.contains(&"twist") }
+    fn known_twist(&self, loss: &Marks) -> bool { loss.items().contains(&"twist") }
     fn outranks(&self, _: &&'static str) -> Outranks { Outranks::Twist }
 }
 
 struct DarknessFirst;
 impl Precedence<&'static str, Marks> for DarknessFirst {
-    fn known_twist(&self, loss: &Marks) -> bool { loss.contains(&"twist") }
+    fn known_twist(&self, loss: &Marks) -> bool { loss.items().contains(&"twist") }
     fn outranks(&self, _: &&'static str) -> Outranks { Outranks::Darkness }
 }
 
 let parts = || -> Vec<Imperfect<i32, &'static str, Marks>> {
-    vec![Imperfect::Failure("dark", vec!["dark"]), Imperfect::Partial(7, vec!["twist"])]
+    vec![Imperfect::Failure("dark", Located::new(vec!["dark"])), Imperfect::Partial(7, Located::new(vec!["twist"]))]
 };
 
-assert_eq!(join_with(&TwistFirst, parts()), Imperfect::Partial(vec![7], vec!["dark", "twist"]));
-assert_eq!(join_with(&DarknessFirst, parts()), Imperfect::Failure("dark", vec!["dark", "twist"]));
+assert_eq!(join_with(&TwistFirst, parts()), Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
+assert_eq!(join_with(&DarknessFirst, parts()), Imperfect::Failure("dark", Located::new(vec!["dark", "twist"])));
 ```
 
 The two results show different things and keep the same loss.

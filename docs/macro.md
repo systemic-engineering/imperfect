@@ -64,7 +64,7 @@ use terni::{eh, Imperfect, ConvergenceLoss};
 fn outer() -> Imperfect<i32, String, ConvergenceLoss> {
     eh! {
         let inner: Imperfect<i32, String, ConvergenceLoss> = eh! {
-            let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2))?;
+            let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
             x + 1
         };
         let v = inner?;
@@ -90,7 +90,7 @@ fn adjusted(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 
         recover |value, loss| {
             // 7-9: you got it, it cost something
-            eprintln!("lost {} steps", loss.steps());
+            eprintln!("lost: {loss}");
             value * 2  // adjust the value based on what was lost
         }
     }

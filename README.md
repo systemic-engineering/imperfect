@@ -18,25 +18,27 @@ The type. Three states instead of two.
 use terni::{Imperfect, ConvergenceLoss};
 
 let perfect: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
-let lossy = Imperfect::Partial(42, ConvergenceLoss::new(3));
-let failed: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0));
-let costly_failure: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5));
+let lossy = Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+let failed: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0, "fixed point"));
+let costly_failure: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 
 assert!(perfect.is_ok());
 assert!(lossy.is_partial());
 assert!(failed.is_err());
 // Failure carries accumulated loss — the cost of getting here:
-assert_eq!(costly_failure.loss().steps(), 5);
+assert_eq!(costly_failure.loss().steps_under("fixed point"), Some(5));
 ```
 
 `Failure(E, L)` carries the accumulated loss from before the failure. The loss tells you what it cost to arrive here. If you need to distinguish "failed immediately" from "failed after expensive work," the carried loss is that information.
 
-[`Loss`](https://docs.rs/terni/latest/terni/trait.Loss.html) measures what didn't survive. It's a monoid: `zero()` identity, `combine` associative, `total()` absorbing.
+[`Loss`](https://docs.rs/terni/latest/terni/trait.Loss.html) measures what didn't survive. It's a monoid: `zero()` identity, `combine` associative, `total()` absorbing, and `total()` is never `is_zero()`.
 
-Three loss types ship with the crate:
-- **`ConvergenceLoss`** — distance to crystal. Combine: max.
-- **`ApertureLoss`** — dark dimensions. Combine: union.
-- **`RoutingLoss`** — decision entropy. Combine: max entropy, min gap.
+No number without its ruler: a loss never carries a bare number. Losses are joined (`combine` is a union), never netted.
+- **`Readings<V, R>`** — values, each under its ruler `R`. `sum_under(&ruler)` is an explicit sum, `None` across rulers.
+- **`Located<C>`** — the items that locate what was lost (`Vec`, `HashSet`, `BTreeSet`, `String`), plus "everything" as `total()`.
+- **`ConvergenceLoss`** — distance to crystal, under its criterion. `steps_under(criterion)`.
+- **`ApertureLoss`** — dark dimensions, under their dimension count. `aperture()` derived from the union.
+- **`RoutingLoss`** — decision entropy, under the distribution's source. `entropy_under(source)`.
 
 ### Migration from `Result`
 
@@ -57,9 +59,9 @@ Four ways to build an `Imperfect`:
 use terni::{Imperfect, ConvergenceLoss};
 
 let a = Imperfect::<i32, String, ConvergenceLoss>::success(42);
-let b = Imperfect::<i32, String, ConvergenceLoss>::partial(42, ConvergenceLoss::new(3));
+let b = Imperfect::<i32, String, ConvergenceLoss>::partial(42, ConvergenceLoss::new(3, "fixed point"));
 let c = Imperfect::<i32, String, ConvergenceLoss>::failure("gone".into());
-let d = Imperfect::<i32, String, ConvergenceLoss>::failure_with_loss("gone".into(), ConvergenceLoss::new(5));
+let d = Imperfect::<i32, String, ConvergenceLoss>::failure_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 ```
 
 `.failure()` carries zero loss. `.failure_with_loss()` carries accumulated loss from prior steps.
@@ -75,7 +77,7 @@ use terni::{Imperfect, ConvergenceLoss};
 
 let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
     .eh(|x| Imperfect::Success(x * 2))
-    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3)));
+    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point")));
 
 assert_eq!(result.ok(), Some(3));
 assert!(result.is_partial());
@@ -87,8 +89,8 @@ Recovery from failure carries the cost:
 use terni::{Imperfect, ConvergenceLoss};
 
 let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-    .eh(|x| Imperfect::Partial(x * 2, ConvergenceLoss::new(3)))
-    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(2)))
+    .eh(|x| Imperfect::Partial(x * 2, ConvergenceLoss::new(3, "fixed point")))
+    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point")))
     .recover(|_e| Imperfect::Success(0));
 
 // Recovery from Failure always produces Partial — the failure was real
@@ -103,7 +105,7 @@ use terni::{Imperfect, Eh, ConvergenceLoss};
 
 let mut eh = Eh::new();
 let a = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Success(1)).unwrap();
-let b = eh.eh(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5))).unwrap();
+let b = eh.eh(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
 let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(b);
 
 assert!(result.is_partial());
@@ -133,7 +135,7 @@ fn process(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 }
 
 fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(1))
+    Imperfect::Partial(x * 2, ConvergenceLoss::new(1, "fixed point"))
 }
 
 fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
@@ -142,7 +144,7 @@ fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 
 let result = process(5);
 assert!(result.is_partial());
-assert_eq!(result.loss().steps(), 1);
+assert_eq!(result.loss().steps_under("fixed point"), Some(1));
 assert_eq!(result.ok(), Some(21));
 ```
 
@@ -190,24 +192,24 @@ Both branches are optional and independent. `recover` handles Partial (value cam
 `eh!` short-circuits: a `Failure` hides any later `Partial`, even one carrying something the caller knows about. When several results already exist and you need to choose which one is visible, `join_with` collects all of them under an order **you** supply. terni has no default order.
 
 ```rust
-use terni::{join_with, Imperfect, Outranks, Precedence};
+use terni::{join_with, Imperfect, Located, Outranks, Precedence};
 
-type Marks = Vec<&'static str>;
+type Marks = Located<Vec<&'static str>>;
 
 /// Signed: a known twist outranks received darkness.
 struct TwistFirst;
 impl Precedence<&'static str, Marks> for TwistFirst {
-    fn known_twist(&self, loss: &Marks) -> bool { loss.contains(&"twist") }
+    fn known_twist(&self, loss: &Marks) -> bool { loss.items().contains(&"twist") }
     fn outranks(&self, _darkness: &&'static str) -> Outranks { Outranks::Twist }
 }
 
 let parts: Vec<Imperfect<i32, &'static str, Marks>> = vec![
-    Imperfect::Failure("dark", vec!["dark"]),
-    Imperfect::Partial(7, vec!["twist"]),
+    Imperfect::Failure("dark", Located::new(vec!["dark"])),
+    Imperfect::Partial(7, Located::new(vec!["twist"])),
 ];
 
 // The twist shows. The darkness stays in the loss.
-assert_eq!(join_with(&TwistFirst, parts), Imperfect::Partial(vec![7], vec!["dark", "twist"]));
+assert_eq!(join_with(&TwistFirst, parts), Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
 ```
 
 The order decides only what's visible. Under any order, the combined loss is the `combine` of every part's loss. terni ships no `Precedence` implementation, no `Default`, and no blanket impl, so a join without a signed order doesn't compile.
@@ -228,7 +230,7 @@ The order decides only what's visible. Under any order, the combined loss is the
 
 ## See it in action
 
-- **[prism-core](https://github.com/systemic-engineering/prism/tree/main/core)** — spectral optics pipeline. Uses `Imperfect` as the value carrier inside `Beam`, with a custom `ScalarLoss` type for eigenvalue decomposition. 182 tests.
+- **[prism-core](https://github.com/systemic-engineering/prism/tree/main/core)** — spectral optics pipeline. Uses `Imperfect` as the value carrier inside `Beam`, with a custom `ScalarLoss` type for eigenvalue decomposition (a bare `f64`; it moves to a loss that names its ruler with terni 0.8). 182 tests.
 
 ## License
 

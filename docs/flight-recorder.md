@@ -35,7 +35,7 @@ let r: Result<i32, &str> = Err("validation failed");
 // Imperfect: you get the error AND the receipt.
 let i: Imperfect<i32, &str, RoutingLoss> = Imperfect::Failure(
     "validation failed",
-    RoutingLoss::new(0.7, 0.1),
+    RoutingLoss::new(0.7, 0.1, "router-v2"),
     // entropy 0.7: the routing was uncertain
     // gap 0.1: the decision was close
 );
@@ -53,23 +53,24 @@ In a pipeline:
 use terni::{Imperfect, ConvergenceLoss};
 
 fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x + 1, ConvergenceLoss::new(3))
+    Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point"))
 }
 
 fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(5))
+    Imperfect::Partial(x * 2, ConvergenceLoss::new(5, "fixed point"))
 }
 
 fn step_three(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Failure("broke".into(), ConvergenceLoss::new(2))
+    Imperfect::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point"))
 }
 
 let result = step_one(1)
     .eh(step_two)
     .eh(step_three);
 
-// result is Failure("broke", ConvergenceLoss(5))
-// The loss is max(3, 5, 2) = 5 — the worst convergence across the pipeline.
+// result is Failure("broke", loss) with all three readings: 3, 5 and 2
+// steps under "fixed point". Nothing is netted; the worst convergence
+// across the pipeline is a read: steps_under("fixed point") == Some(5).
 // Steps 1 and 2 succeeded partially. Step 3 failed.
 // The flight recorder captured all of it.
 ```
@@ -99,21 +100,21 @@ type PipelineLoss = (ConvergenceLoss, RoutingLoss);
 
 let result: Imperfect<i32, String, PipelineLoss> = Imperfect::Partial(
     42,
-    (ConvergenceLoss::new(3), RoutingLoss::new(0.5, 0.2)),
+    (ConvergenceLoss::new(3, "fixed point"), RoutingLoss::new(0.5, 0.2, "router-v2")),
 );
 
 // The flight recorder tracks convergence AND routing uncertainty
 // in the same value. Both compose independently via combine().
 ```
 
-Use `Vec<String>` as a labeled loss log:
+Use a located `Vec<String>` as a labeled loss log:
 
 ```rust
-use terni::Imperfect;
+use terni::{Imperfect, Located};
 
-let result: Imperfect<i32, String, Vec<String>> = Imperfect::Partial(
+let result: Imperfect<i32, String, Located<Vec<String>>> = Imperfect::Partial(
     42,
-    vec!["step 1: cache miss".into(), "step 3: fallback used".into()],
+    Located::new(vec!["step 1: cache miss".into(), "step 3: fallback used".into()]),
 );
 
 // The loss IS the log. Human-readable. Composable. In the type.
@@ -147,6 +148,8 @@ impl Loss for ScalarLoss {
 ```
 
 The `combine` is addition — scalar losses accumulate linearly. `total()` is infinity, acting as a proper absorbing element.
+
+> **Struck (terni 0.8, standing order 002).** This is the pattern terni no longer recommends: a bare `f64` hides its ruler (bits? L1 mass?), and an additive `combine` nets readings taken under different rulers. Keep each value with its ruler (`Readings<f64, R>`), join by union, and ask for a sum under one ruler with `sum_under`. `Metric::distance_to` now returns a `Measured { value, ruler }`.
 
 In the `Transport` trait (the bundle tower's parallel transport operation), the holonomy IS the loss — comprehension always costs something:
 

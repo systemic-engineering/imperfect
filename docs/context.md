@@ -21,7 +21,7 @@ fn process() -> Imperfect<i32, String, ConvergenceLoss> {
         Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
     };
 
-    let b = match eh.eh(Imperfect::<_, String, _>::Partial(a + 5, ConvergenceLoss::new(3))) {
+    let b = match eh.eh(Imperfect::<_, String, _>::Partial(a + 5, ConvergenceLoss::new(3, "fixed point"))) {
         Ok(v) => v,
         Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
     };
@@ -68,11 +68,11 @@ use terni::{Imperfect, Eh, ConvergenceLoss};
 let mut eh: Eh<ConvergenceLoss> = Eh::new();
 assert!(eh.loss().is_none());
 
-let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3)));
-assert_eq!(eh.loss().unwrap().steps(), 3);
+let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point")));
+assert_eq!(eh.loss().unwrap().steps_under("fixed point"), Some(3));
 
-let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(7)));
-assert_eq!(eh.loss().unwrap().steps(), 7);  // max(3, 7)
+let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(7, "fixed point")));
+assert_eq!(eh.loss().unwrap().steps_under("fixed point"), Some(7));  // readings 3 and 7; the furthest is 7
 ```
 
 ### `.finish(value) -> Imperfect<T, E, L>`
@@ -104,7 +104,7 @@ fn parse_and_validate(input: &str) -> Imperfect<i32, String, ConvergenceLoss> {
 
     // Imperfect operation — validate range
     let validated = match eh.eh(if raw > 100 {
-        Imperfect::Partial(100, ConvergenceLoss::new(1))  // clamped
+        Imperfect::Partial(100, ConvergenceLoss::new(1, "fixed point"))  // clamped
     } else if raw < 0 {
         Imperfect::<_, String, _>::Failure("negative".into(), ConvergenceLoss::zero())
     } else {
@@ -141,7 +141,7 @@ fn verify_amount(p: &Payment) -> Imperfect<u64, String, ConvergenceLoss> {
     if p.amount == 0 {
         Imperfect::Failure("zero amount".into(), ConvergenceLoss::zero())
     } else if p.amount > 10_000 {
-        Imperfect::Partial(p.amount, ConvergenceLoss::new(2))  // needs review
+        Imperfect::Partial(p.amount, ConvergenceLoss::new(2, "fixed point"))  // needs review
     } else {
         Imperfect::Success(p.amount)
     }
@@ -150,7 +150,7 @@ fn verify_amount(p: &Payment) -> Imperfect<u64, String, ConvergenceLoss> {
 fn verify_currency(c: &str) -> Imperfect<String, String, ConvergenceLoss> {
     match c {
         "USD" | "EUR" => Imperfect::Success(c.to_string()),
-        "GBP" => Imperfect::Partial(c.to_string(), ConvergenceLoss::new(1)),  // supported but slower
+        "GBP" => Imperfect::Partial(c.to_string(), ConvergenceLoss::new(1, "fixed point")),  // supported but slower
         _ => Imperfect::Failure(format!("unsupported currency: {}", c), ConvergenceLoss::zero()),
     }
 }
@@ -168,7 +168,7 @@ fn verify_payment(p: Payment) -> Imperfect<VerifiedPayment, String, ConvergenceL
     };
 
     let risk_score = match eh.loss() {
-        Some(loss) => 0.5 + (loss.steps() as f64 * 0.1),  // higher loss = higher risk
+        Some(loss) => 0.5 + (loss.steps_under("fixed point").unwrap_or(0) as f64 * 0.1),  // higher loss = higher risk
         None => 0.1,
     };
 
@@ -178,7 +178,7 @@ fn verify_payment(p: Payment) -> Imperfect<VerifiedPayment, String, ConvergenceL
 # let p = Payment { amount: 15_000, currency: "GBP".into() };
 # let result = verify_payment(p);
 # assert!(result.is_partial());
-# assert_eq!(result.loss().steps(), 2);  // max(2, 1)
+# assert_eq!(result.loss().steps_under("fixed point"), Some(2));  // readings 2 and 1; the furthest is 2
 ```
 
 The loss tells downstream consumers how much confidence to place in this result. Zero loss = fully verified. Nonzero = verified with caveats. Failure = rejected.
@@ -192,7 +192,7 @@ use terni::{Imperfect, ConvergenceLoss};
 
 fn fragile_step(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
     if x > 10 {
-        Imperfect::Failure("too big".into(), ConvergenceLoss::new(2))
+        Imperfect::Failure("too big".into(), ConvergenceLoss::new(2, "fixed point"))
     } else {
         Imperfect::Success(x)
     }
@@ -206,7 +206,7 @@ let result = Imperfect::<i32, String, ConvergenceLoss>::Success(20)
 // Recovery from Failure always produces Partial — the failure was real
 assert!(result.is_partial());
 assert_eq!(result.ok(), Some(10));
-assert_eq!(result.loss().steps(), 2);  // the cost of getting here survives
+assert_eq!(result.loss().steps_under("fixed point"), Some(2));  // the cost of getting here survives
 ```
 
 ## Why prism-core doesn't use Eh

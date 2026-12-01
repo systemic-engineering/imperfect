@@ -40,7 +40,7 @@ For `.eh()` to be a genuine bind, it must satisfy three laws:
 use terni::{Imperfect, ConvergenceLoss};
 
 fn f(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(1))
+    Imperfect::Partial(x * 2, ConvergenceLoss::new(1, "fixed point"))
 }
 
 let left = Imperfect::<i32, String, ConvergenceLoss>::Success(5).eh(f);
@@ -58,7 +58,7 @@ assert_eq!(left, right);
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(5, ConvergenceLoss::new(3));
+let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(5, ConvergenceLoss::new(3, "fixed point"));
 
 let result = m.clone().eh(|x| Imperfect::Success(x));
 
@@ -75,14 +75,14 @@ Binding through `Success` (return) preserves the original value and loss.
 use terni::{Imperfect, ConvergenceLoss};
 
 fn f(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x + 1, ConvergenceLoss::new(2))
+    Imperfect::Partial(x + 1, ConvergenceLoss::new(2, "fixed point"))
 }
 
 fn g(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(3))
+    Imperfect::Partial(x * 2, ConvergenceLoss::new(3, "fixed point"))
 }
 
-let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1));
+let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1, "fixed point"));
 
 let left = m.clone().eh(f).eh(g);
 let right = m.eh(|x| f(x).eh(g));
