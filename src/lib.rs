@@ -107,6 +107,9 @@ pub use precedence::{join_with, Outranks, Precedence};
 #[cfg(feature = "fractal")]
 pub mod fractal;
 
+pub mod ruler;
+pub use ruler::{Items, Located, Measured, Readings};
+
 pub mod transparency;
 pub use transparency::{verdict_union, Diagnostic, OpacityMap, PropertyVerdict, Transparency};
 
