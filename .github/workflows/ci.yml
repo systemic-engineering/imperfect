@@ -9,7 +9,10 @@ jobs:
   check:
     uses: systemic-engineering/ci/.github/workflows/rust-nix-check.yml@main
     with:
-      coverage_threshold: '99'
+      # Coverage is the flake's own ledger (checks.coverage, docs/coverage.md):
+      # every line executed or a named skip, no percentage.
+      coverage: false
+      flake_check: true
 
   format:
     name: format
