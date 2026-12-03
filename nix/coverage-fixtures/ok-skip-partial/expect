@@ -1,0 +1,2 @@
+refuse: uncovered, not skipped: src/a.rs:6
+refuse: uncovered, not skipped: src/a.rs:7

@@ -4,13 +4,13 @@
 test:
     nix develop -c cargo test
 
-# Run tests with coverage report
+# The coverage ledger (docs/coverage.md): every line under src/ executed or
+# named by a skip, and the filter's own fixtures
 coverage:
-    nix develop -c cargo llvm-cov
+    nix build --no-link -L .#checks.$(nix eval --raw --impure --expr builtins.currentSystem).coverage .#checks.$(nix eval --raw --impure --expr builtins.currentSystem).coverage-skips
 
-# Coverage gate — fails if below threshold
-pre-push:
-    nix develop -c cargo llvm-cov
+# Coverage gate: the ledger
+pre-push: coverage
 
 # Build workspace
 build:

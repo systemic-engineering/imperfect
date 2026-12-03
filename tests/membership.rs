@@ -225,6 +225,26 @@ fn a_float_cycle_is_never_in() {
 }
 
 #[test]
+fn precision_can_run_out_in_the_step_itself() {
+    // Found by an exact simulation of the orbit: |z₂|² fits i128, but
+    // z₂² + c does not, so the search stops in the step, after 2 steps,
+    // before the escape test is asked about z₃.
+    let c = Complex::new(q(-14, 9), q(-252_765_159, 1 << 28));
+    let got = membership(c, 1000);
+    assert!(
+        matches!(
+            got,
+            Membership::Undecided(Open {
+                iterations: 2,
+                stop: Stop::Precision,
+                ..
+            })
+        ),
+        "got {got:?}"
+    );
+}
+
+#[test]
 fn forged_certificates_do_not_verify() {
     let c = re(q(-1, 2));
     let fake_cycle = InWitness::Cycle {

@@ -1207,6 +1207,13 @@ mod tests {
     }
 
     #[test]
+    fn measurement_accumulate_partial_then_settled_keeps_the_loss() {
+        let a: Measurement<&str, VLoss> = Measurement::measured(vloss(&["l"]));
+        let b: Measurement<&str, VLoss> = Measurement::settled();
+        assert_eq!(a.accumulate(b), Imperfect::Partial((), vloss(&["l"])));
+    }
+
+    #[test]
     fn measurement_accumulate_failure_failure_first_error_wins_losses_combine() {
         let a: Measurement<&str, VLoss> = Measurement::failed("first", vloss(&["l1"]));
         let b: Measurement<&str, VLoss> = Measurement::failed("second", vloss(&["l2"]));
@@ -1911,6 +1918,77 @@ mod tests {
             format!("{}", RoutingLoss::total()),
             "undecidable, under any source"
         );
+    }
+
+    #[test]
+    fn routing_display_passes_a_writer_failure_on() {
+        struct Refuses;
+        impl std::fmt::Write for Refuses {
+            fn write_str(&mut self, _: &str) -> std::fmt::Result {
+                Err(std::fmt::Error)
+            }
+        }
+        let l = RoutingLoss::new(1.5, 0.3, ROUTER);
+        assert_eq!(
+            std::fmt::write(&mut Refuses, format_args!("{l}")),
+            Err(std::fmt::Error)
+        );
+    }
+
+    // --- expect, unwrap, expect_err, unwrap_err ---
+
+    #[test]
+    fn expect_and_unwrap_return_the_value_of_success_and_partial() {
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
+        let p: Imperfect<i32, &str, VLoss> = Imperfect::Partial(2, vloss(&["l"]));
+        assert_eq!(s.clone().expect("green"), 1);
+        assert_eq!(p.clone().expect("yellow"), 2);
+        assert_eq!(s.unwrap(), 1);
+        assert_eq!(p.unwrap(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "needed it: Red = \"boom\"")]
+    fn expect_panics_on_failure_with_the_message_and_the_error() {
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", vloss(&["l"]));
+        f.expect("needed it");
+    }
+
+    #[test]
+    #[should_panic(expected = "called `Imperfect::unwrap()` on a Red value: Red = \"boom\"")]
+    fn unwrap_panics_on_failure() {
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", VLoss::zero());
+        f.unwrap();
+    }
+
+    #[test]
+    fn expect_err_and_unwrap_err_return_the_error_of_failure() {
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", vloss(&["l"]));
+        assert_eq!(f.clone().expect_err("red"), "boom");
+        assert_eq!(f.unwrap_err(), "boom");
+    }
+
+    #[test]
+    #[should_panic(expected = "wanted red: Green = 1")]
+    fn expect_err_panics_on_success() {
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
+        s.expect_err("wanted red");
+    }
+
+    #[test]
+    #[should_panic(expected = "wanted red: Yellow = 2")]
+    fn expect_err_panics_on_partial() {
+        let p: Imperfect<i32, &str, VLoss> = Imperfect::Partial(2, vloss(&["l"]));
+        p.expect_err("wanted red");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "called `Imperfect::unwrap_err()` on a Green/Yellow value: Green = 1"
+    )]
+    fn unwrap_err_panics_on_success() {
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
+        s.unwrap_err();
     }
 
     #[test]
@@ -3118,47 +3196,28 @@ mod tests {
             assert_eq!(result.ok(), Some(2 + 5)); // value=2, steps under "fixed point" = 5
         }
 
-        #[test]
-        fn recover_not_triggered_on_success() {
-            let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(42)?;
+        /// One `eh!` with a recover branch that adds 100: the tests below
+        /// run it on every arm, so the branch that must not run on Success
+        /// or Failure is the same code that runs on Partial.
+        fn recovered(
+            input: Imperfect<i32, String, ConvergenceLoss>,
+        ) -> Imperfect<i32, String, ConvergenceLoss> {
+            eh! {
+                let a = input?;
                 a
 
-                recover |_value, _loss| {
-                    0 // should never run
+                recover |value, _loss| {
+                    value + 100
                 }
-            };
-            assert_eq!(result, Imperfect::Success(42));
+            }
         }
 
-        #[test]
-        fn recover_not_triggered_on_failure() {
-            // When there's no rescue branch, failure propagates even with recover
-            let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
-                    "boom".into(),
-                    ConvergenceLoss::new(3, "fixed point"),
-                )?;
-                a
-
-                recover |_value, _loss| {
-                    999 // should never run — this is for Partial, not Failure
-                }
-            };
-            assert!(result.is_err());
-            assert_eq!(result.err(), Some("boom".into()));
-        }
-
-        // --- both: recover + rescue together ---
-
-        #[test]
-        fn both_recover_handles_partial_rescue_handles_failure() {
-            // Partial path: recover runs
-            let partial_result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
-                    10,
-                    ConvergenceLoss::new(2, "fixed point"),
-                )?;
+        /// The same, with a rescue branch that gives -1.
+        fn recovered_or_rescued(
+            input: Imperfect<i32, String, ConvergenceLoss>,
+        ) -> Imperfect<i32, String, ConvergenceLoss> {
+            eh! {
+                let a = input?;
                 a
 
                 recover |value, _loss| {
@@ -3168,27 +3227,54 @@ mod tests {
                 rescue |_error| {
                     -1
                 }
-            };
+            }
+        }
+
+        #[test]
+        fn recover_runs_on_partial() {
+            assert_eq!(
+                recovered(Imperfect::Partial(
+                    42,
+                    ConvergenceLoss::new(3, "fixed point")
+                )),
+                Imperfect::Partial(142, ConvergenceLoss::new(3, "fixed point"))
+            );
+        }
+
+        #[test]
+        fn recover_not_triggered_on_success() {
+            assert_eq!(recovered(Imperfect::Success(42)), Imperfect::Success(42));
+        }
+
+        #[test]
+        fn recover_not_triggered_on_failure() {
+            // When there's no rescue branch, failure propagates even with recover
+            let result = recovered(Imperfect::Failure(
+                "boom".into(),
+                ConvergenceLoss::new(3, "fixed point"),
+            ));
+            assert!(result.is_err());
+            assert_eq!(result.err(), Some("boom".into()));
+        }
+
+        // --- both: recover + rescue together ---
+
+        #[test]
+        fn both_recover_handles_partial_rescue_handles_failure() {
+            // Partial path: recover runs
+            let partial_result = recovered_or_rescued(Imperfect::Partial(
+                10,
+                ConvergenceLoss::new(2, "fixed point"),
+            ));
             assert!(partial_result.is_partial());
             assert_eq!(partial_result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(partial_result.ok(), Some(110));
 
             // Failure path: rescue runs
-            let failure_result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
-                    "boom".into(),
-                    ConvergenceLoss::new(5, "fixed point"),
-                )?;
-                _a
-
-                recover |value, _loss| {
-                    value + 100 // should not run
-                }
-
-                rescue |_error| {
-                    -1
-                }
-            };
+            let failure_result = recovered_or_rescued(Imperfect::Failure(
+                "boom".into(),
+                ConvergenceLoss::new(5, "fixed point"),
+            ));
             assert!(failure_result.is_partial());
             assert_eq!(failure_result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(failure_result.ok(), Some(-1));
@@ -3196,19 +3282,10 @@ mod tests {
 
         #[test]
         fn both_success_passes_through_both() {
-            let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(42)?;
-                a
-
-                recover |_value, _loss| {
-                    0 // should not run
-                }
-
-                rescue |_error| {
-                    -1 // should not run
-                }
-            };
-            assert_eq!(result, Imperfect::Success(42));
+            assert_eq!(
+                recovered_or_rescued(Imperfect::Success(42)),
+                Imperfect::Success(42)
+            );
         }
 
         // --- neither: unchanged behavior ---
