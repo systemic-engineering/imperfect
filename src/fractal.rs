@@ -516,18 +516,17 @@ where
         }
     }
 
-    // The view depends only on the parts: order and grouping do not move it.
+    // The view depends only on the parts: order and grouping move neither
+    // the kept parts nor what shows.
     let fail = |e: &E| Imperfect::<(), E, Located<Vec<()>>>::Failure(e.clone(), Loss::zero());
     let forward = join(samples.iter().map(fail));
     let backward = join(samples.iter().rev().map(fail));
     let (left, right) = samples.split_at(samples.len() / 2);
     let grouped = join(left.iter().map(fail)).join(join(right.iter().map(fail)));
     law(
-        forward == backward && forward == grouped,
-        "view: the kept parts depend on order or grouping",
-    )?;
-    law(
-        forward.zoom().shows(order) == backward.zoom().shows(order)
+        forward == backward
+            && forward == grouped
+            && forward.zoom().shows(order) == backward.zoom().shows(order)
             && forward.zoom().shows(order) == grouped.zoom().shows(order),
         "view: depends only on the parts",
     )

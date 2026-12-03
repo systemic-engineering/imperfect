@@ -7,6 +7,7 @@
 //! the empty set as identity. `zoom(join(A, B)) = A ∪ B`.
 #![cfg(feature = "fractal")]
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 
@@ -463,4 +464,145 @@ fn into_parts_returns_everything_kept() {
     assert_eq!(values.len(), 2);
     assert_eq!(dark.count(), 2);
     assert_eq!(loss, m(&["l"]));
+}
+
+// --- Orders that are not transitive: the law helpers refuse them ---------
+
+/// Rock, paper, scissors: rock < paper < scissors < rock. An `Ord` that is
+/// not transitive, so not lawful as a kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rps(u8);
+
+impl PartialOrd for Rps {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rps {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self.0 == other.0 {
+            Ordering::Equal
+        } else if (other.0 + 3 - self.0) % 3 == 1 {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }
+    }
+}
+
+/// Hashed(n) is rock, paper or scissors by n mod 3.
+struct RpsKinds;
+impl KindOrder<Hashed> for RpsKinds {
+    type Kind = Rps;
+    fn kind(&self, d: &Hashed) -> Rps {
+        Rps((d.0 % 3) as u8)
+    }
+}
+
+#[test]
+fn the_law_helper_refuses_a_kind_order_that_is_not_transitive() {
+    // all = {rock, paper, scissors} shows scissors; with {rock} beside it,
+    // max(scissors, rock) is rock: the view of the union is not the max of
+    // the views.
+    assert_eq!(
+        darkness_laws(&[Hashed(0), Hashed(1), Hashed(2)], &RpsKinds),
+        Err("view: shows(A ∪ B) = max(shows A, shows B)")
+    );
+}
+
+/// Not lawful: an address order that is not transitive. Addresses rank by
+/// id, descending, except the one pair `bent`, which ranks ascending: with
+/// `bent = (0, 2)`, 0 < 2 < 1 < 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bent {
+    id: u8,
+    bent: (u8, u8),
+}
+
+impl PartialOrd for Bent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Bent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if (self.id.min(other.id), self.id.max(other.id)) == self.bent {
+            self.id.cmp(&other.id)
+        } else {
+            other.id.cmp(&self.id)
+        }
+    }
+}
+
+impl Darkness for Bent {
+    type Address = Bent;
+    fn address(&self) -> Bent {
+        *self
+    }
+}
+
+/// Every bent darkness is of one kind.
+struct OneKind;
+impl KindOrder<Bent> for OneKind {
+    type Kind = ();
+    fn kind(&self, _: &Bent) {}
+}
+
+fn bent(pair: (u8, u8), ids: &[u8]) -> Vec<Bent> {
+    ids.iter().map(|&id| Bent { id, bent: pair }).collect()
+}
+
+#[test]
+fn the_law_helper_refuses_an_address_order_that_loses_a_darkness() {
+    // With 0 < 3 < 2 < 1 < 0, a binary search over the kept addresses
+    // misses one that is there: a joined darkness is not found again.
+    assert_eq!(
+        darkness_laws(&bent((0, 3), &[3, 0, 2, 1]), &OneKind),
+        Err("round trip: zoom(join(A, B)) = A ∪ B")
+    );
+}
+
+#[test]
+fn the_law_helper_refuses_an_address_order_that_regroups() {
+    // With 0 < 2 < 1 < 0, every pair of sets joins either way round, but
+    // (A ∪ B) ∪ C and A ∪ (B ∪ C) keep different sequences.
+    assert_eq!(
+        darkness_laws(&bent((0, 2), &[3, 2, 1, 0]), &OneKind),
+        Err("associative")
+    );
+}
+
+/// Known twists are rock, paper or scissors by value; every darkness is
+/// paper.
+struct RpsTwists;
+impl KindOrder<Hole> for RpsTwists {
+    type Kind = Rps;
+    fn kind(&self, _: &Hole) -> Rps {
+        Rps(1)
+    }
+}
+impl TwistOrder<i32, Hole, Marks> for RpsTwists {
+    fn known_twist(&self, part: &Lit) -> Option<Rps> {
+        part.as_ref().ok().map(|v| Rps(*v as u8))
+    }
+}
+
+#[test]
+fn the_twist_law_helper_refuses_a_twist_order_that_is_not_transitive() {
+    // Forward, the greatest twist is scissors, above the paper darkness:
+    // Partial. Backward it is rock, below it: Failure.
+    let parts: Vec<Part> = vec![
+        Imperfect::Success(0),
+        Imperfect::Success(1),
+        Imperfect::Success(2),
+        Imperfect::Failure(hole("p", Kind::Paradox), m(&[])),
+    ];
+    assert!(join(parts.clone()).view(&RpsTwists).is_partial());
+    assert!(join(parts.iter().rev().cloned()).view(&RpsTwists).is_err());
+    assert_eq!(
+        twist_laws(&parts, &RpsTwists),
+        Err("view: twists and darknesses depend only on the parts")
+    );
 }

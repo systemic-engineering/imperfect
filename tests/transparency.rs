@@ -419,3 +419,39 @@ fn opaque_constructor_matches_single() {
     );
     assert_eq!(a, b);
 }
+
+// ---------------------------------------------------------------------------
+// OpacityMap's accessors; Clear has no opacities
+// ---------------------------------------------------------------------------
+
+#[test]
+fn opacity_map_reads_its_verdicts() {
+    let t: Transparency<String> = Transparency::opaque("@p".to_string(), PropertyVerdict::Pass)
+        .combine(Transparency::opaque(
+            "@q".to_string(),
+            PropertyVerdict::Fail(Diagnostic::new("x")),
+        ));
+    let Transparency::Opaque(map) = &t else {
+        unreachable!("two opaque verdicts combine to Opaque")
+    };
+    assert_eq!(map.len(), 2);
+    assert!(map.contains_key(&"@q".to_string()));
+    assert!(!map.contains_key(&"@r".to_string()));
+    assert_eq!(map[&"@p".to_string()], PropertyVerdict::Pass);
+    assert_eq!(
+        map[&"@q".to_string()],
+        PropertyVerdict::Fail(Diagnostic::new("x"))
+    );
+    assert_eq!(
+        map.as_btreemap().keys().collect::<Vec<_>>(),
+        vec!["@p", "@q"]
+    );
+    assert_eq!(t.opacities(), Some(map.as_btreemap()));
+}
+
+#[test]
+fn clear_has_no_opacities_and_is_opaque_nowhere() {
+    let clear: Transparency<String> = Transparency::Clear;
+    assert_eq!(clear.opacities(), None);
+    assert!(!clear.is_opaque_at(&"@p".to_string()));
+}
