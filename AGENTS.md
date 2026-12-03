@@ -18,7 +18,7 @@ nix develop -c cargo test
 nix develop -c cargo test --doc
 nix develop -c cargo clippy --all-targets
 nix develop -c cargo fmt --all -- --check
-nix develop -c cargo llvm-cov --workspace --fail-under-lines 99
+just coverage   # the coverage ledger, docs/coverage.md
 ```
 
 Bare `cargo` is not in PATH. Always use `nix develop -c cargo ...`.
@@ -79,11 +79,18 @@ GPG signing is configured. Commits are signed automatically.
 
 ## Coverage
 
-Line coverage gate: 99%. Enforced by CI and pre-push hook.
+Every line under `src/` executed, or named by a skip with a category and a
+reason; no percentage (docs/coverage.md, standing-002). `checks.coverage` in
+the flake is the gate; CI runs it through `nix flake check`, the pre-push
+hook through `just pre-push`.
 
 ```bash
-nix develop -c cargo llvm-cov --workspace --fail-under-lines 99
+just coverage
 ```
+
+A line no test reaches gets a test first, then a refactor that makes it
+unrepresentable, and only then a marker:
+`// coverage: skip(<unreachable|environment|feature>: <reason>)`.
 
 ### Known LLVM coverage quirks
 
@@ -157,7 +164,7 @@ Stdlib impls: `Vec<T>`, `HashSet<T>`, `BTreeSet<T>`, `String`, `usize`, `u64`, `
 - Do NOT add a default type parameter to `Imperfect`. It was removed deliberately.
 - Do NOT skip the red phase. Ever.
 - Do NOT give `Precedence` a default, a blanket impl, or a shipped order.
-- Do NOT lower the coverage threshold.
+- Do NOT skip a line a test can reach, and do NOT add a percentage gate.
 - Do NOT add dependencies without discussion.
 - Do NOT rename the type `Imperfect`. The crate is `terni`. The type is `Imperfect`.
 - Do NOT write in Alex's voice. Agent writes as agent.
@@ -172,6 +179,7 @@ src/transparency.rs — Transparency<P> loss
 docs/           — detailed documentation
   benchmarks.md
   context.md
+  coverage.md
   flight-recorder.md
   loss-types.md
   migration.md
