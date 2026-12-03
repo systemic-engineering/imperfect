@@ -1,0 +1,3 @@
+macros/src/a.rs:12	1	feature	only the serde feature reaches it
+macros/src/a.rs:5	1	unreachable	an arm the types exclude
+macros/src/a.rs:7-9	3	environment	only a failing writer reaches it
