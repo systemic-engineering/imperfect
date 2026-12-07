@@ -3,16 +3,9 @@
 //! I wanna thank Brené Brown for her work.
 //!
 //!
-//! Result extended with partial success. Three states:
-//!
-//! - **`Success(T)`** — the transformation preserved everything. Zero loss.
-//! - **`Partial(T, L)`** — a value came through, but it is not the whole story.
-//!   Something was lost getting here, or something has not settled yet, or both.
-//!   The loss carries both halves forward: what is behind (already lost) and
-//!   what is ahead (still moving). `Partial` is the computation saying
-//!   *"here is what I have — I don't know the rest yet."*
-//! - **`Failure(E, L)`** — no value survived, but the cost of getting here is measured.
-//!   The accumulated loss tells you what it cost to arrive at this failure.
+//! Result extended with partial success. Three states, `True(T)`,
+//! `Maybe(T, L)` and `False(E, L)`; what each one means is said once, on
+//! [`Imperfect`]'s arms.
 //!
 //! The middle state is the point. Most real transformations are not perfect
 //! and not failed. They are partial: a value exists, and it cost something.
@@ -34,15 +27,15 @@
 //! use terni::{Imperfect, ConvergenceLoss};
 //!
 //! // The four ways to construct an Imperfect:
-//! let perfect: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
-//! let lossy: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
-//! let failed: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0, "fixed point"));
-//! let failed_with_cost: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+//! let perfect: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
+//! let lossy: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
+//! let failed: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False("gone".into(), ConvergenceLoss::new(0, "fixed point"));
+//! let failed_with_cost: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 //!
 //! assert!(perfect.is_ok());
-//! assert!(lossy.is_partial());
+//! assert!(lossy.is_maybe());
 //! assert!(failed.is_err());
-//! // Failure carries accumulated loss — the cost of getting here:
+//! // False carries accumulated loss — the cost of getting here:
 //! assert_eq!(failed_with_cost.loss().steps_under("fixed point"), Some(5));
 //! ```
 //!
@@ -60,11 +53,11 @@
 //! ```rust
 //! use terni::{Imperfect, ConvergenceLoss};
 //!
-//! let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-//!     .eh(|x| Imperfect::Success(x * 2))
-//!     .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point")));
+//! let result = Imperfect::<i32, String, ConvergenceLoss>::True(1)
+//!     .eh(|x| Imperfect::True(x * 2))
+//!     .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(3, "fixed point")));
 //!
-//! assert!(result.is_partial());
+//! assert!(result.is_maybe());
 //! assert_eq!(result.ok(), Some(3));
 //! ```
 //!
@@ -73,14 +66,14 @@
 //! ```rust
 //! use terni::{Imperfect, ConvergenceLoss};
 //!
-//! // Recovery from failure always produces Partial — the failure happened,
+//! // Recovery from failure always produces Maybe — the failure happened,
 //! // and that cost is carried forward.
 //! let failed: Imperfect<i32, String, ConvergenceLoss> =
-//!     Imperfect::Failure("gone".into(), ConvergenceLoss::new(3, "fixed point"));
+//!     Imperfect::False("gone".into(), ConvergenceLoss::new(3, "fixed point"));
 //!
-//! let recovered = failed.recover(|_e| Imperfect::Success(0));
+//! let recovered = failed.recover(|_e| Imperfect::True(0));
 //!
-//! assert!(recovered.is_partial());  // never Success — the failure was real
+//! assert!(recovered.is_maybe());  // never True — the failure was real
 //! assert_eq!(recovered.loss().steps_under("fixed point"), Some(3));  // cost survives
 //! assert_eq!(recovered.ok(), Some(0));
 //! ```
@@ -91,11 +84,11 @@
 //! use terni::{Imperfect, Eh, ConvergenceLoss};
 //!
 //! let mut eh = Eh::new();
-//! let a = eh.imp(Imperfect::<i32, String, ConvergenceLoss>::Success(1)).unwrap();
-//! let b = eh.imp(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
+//! let a = eh.imp(Imperfect::<i32, String, ConvergenceLoss>::True(1)).unwrap();
+//! let b = eh.imp(Imperfect::<_, String, _>::Maybe(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
 //! let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(b);
 //!
-//! assert!(result.is_partial());
+//! assert!(result.is_maybe());
 //! ```
 
 #[cfg(feature = "macros")]
@@ -203,19 +196,16 @@ pub trait Metric: Loss {
 
 /// Result extended with partial success.
 ///
-/// Three states:
-/// - `Success(T)` — perfect result, zero loss.
-/// - `Partial(T, L)` — value present, not the whole story: something lost
-///   getting here, and/or something not settled yet.
-/// - `Failure(E, L)` — failure, no value, but the cost of getting here is measured.
+/// Three states, `True`, `Maybe` and `False`; each arm's doc below says what
+/// it means, and those three sentences are the only place it is said.
 ///
 /// # "I don't know yet"
 ///
 /// A coincidence detector can tell you *whether*. `Imperfect` also tells you
 /// *how much* — and *not yet*. When a computation has not stopped moving,
-/// the honest answer is neither `Success` (claiming to know) nor `Failure`
-/// (giving up). It is `Partial`: the value so far, plus a loss that says what
-/// was lost behind and what is still open ahead. `Partial` promises nothing
+/// the honest answer is neither `True` (claiming to know) nor `False`
+/// (giving up). It is `Maybe`: the value so far, plus a loss that says what
+/// was lost behind and what is still open ahead. `Maybe` promises nothing
 /// about the future — it may settle, it may not. It reports its motion and its
 /// cost, and it can be picked up again.
 ///
@@ -225,19 +215,22 @@ pub trait Metric: Loss {
 /// design innovation that PbtA contributed to game design. This crate encodes
 /// that structure in types.
 ///
-/// Follows `Result` conventions: `is_ok()` means "has a value" (Success or Partial).
+/// Follows `Result` conventions: `is_ok()` means "has a value" (True or Maybe).
 /// The `.ok()` and `.err()` extractor methods follow `Result` naming conventions.
 #[must_use = "this `Imperfect` may carry loss information that should not be silently discarded"]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Imperfect<T, E, L: Loss> {
-    /// Perfect result, zero loss.
-    Success(T),
-    /// Value present, not the whole story: some information lost getting here,
-    /// and/or some not settled yet. "Here is what I have — I don't know the
-    /// rest yet."
-    Partial(T, L),
-    /// Failure, no value, but the cost of getting here is measured.
-    Failure(E, L),
+    /// The value holds and carries its witness. A proved negative (`Out`, a
+    /// found drift) is `True`.
+    True(T),
+    /// A value whose standing rests on a ruler, not a proof: true as far as
+    /// this ruler reaches. The loss says where the reach stops and what
+    /// getting here cost.
+    Maybe(T, L),
+    /// No value. The input was nonsense, the question was refused, or it
+    /// couldn't be computed. `E` says which, `L` what was spent. Never
+    /// 'refuted': a refutation is a value.
+    False(E, L),
 }
 
 // --- Serde support (feature-gated) ---
@@ -246,9 +239,9 @@ pub enum Imperfect<T, E, L: Loss> {
 // Tuple variants with primitive inner types can't use serde's tag attributes,
 // so we implement the wire format by hand:
 //
-//   Success(T)    → {"status": "success", "value": T}
-//   Partial(T, L) → {"status": "partial", "value": T, "loss": L}
-//   Failure(E, L) → {"status": "failure", "error": E, "loss": L}
+//   True(T)    → {"status": "true", "value": T}
+//   Maybe(T, L) → {"status": "maybe", "value": T, "loss": L}
+//   False(E, L) → {"status": "false", "error": E, "loss": L}
 
 #[cfg(feature = "serde")]
 impl<T, E, L> serde::Serialize for Imperfect<T, E, L>
@@ -263,22 +256,22 @@ where
     {
         use serde::ser::SerializeMap;
         match self {
-            Imperfect::Success(value) => {
+            Imperfect::True(value) => {
                 let mut map = serializer.serialize_map(Some(2))?;
-                map.serialize_entry("status", "success")?;
+                map.serialize_entry("status", "true")?;
                 map.serialize_entry("value", value)?;
                 map.end()
             }
-            Imperfect::Partial(value, loss) => {
+            Imperfect::Maybe(value, loss) => {
                 let mut map = serializer.serialize_map(Some(3))?;
-                map.serialize_entry("status", "partial")?;
+                map.serialize_entry("status", "maybe")?;
                 map.serialize_entry("value", value)?;
                 map.serialize_entry("loss", loss)?;
                 map.end()
             }
-            Imperfect::Failure(error, loss) => {
+            Imperfect::False(error, loss) => {
                 let mut map = serializer.serialize_map(Some(3))?;
-                map.serialize_entry("status", "failure")?;
+                map.serialize_entry("status", "false")?;
                 map.serialize_entry("error", error)?;
                 map.serialize_entry("loss", loss)?;
                 map.end()
@@ -303,16 +296,16 @@ where
         #[derive(serde::Deserialize)]
         #[serde(tag = "status", rename_all = "snake_case")]
         enum Helper<T, E, L> {
-            Success { value: T },
-            Partial { value: T, loss: L },
-            Failure { error: E, loss: L },
+            True { value: T },
+            Maybe { value: T, loss: L },
+            False { error: E, loss: L },
         }
 
         let helper = Helper::<T, E, L>::deserialize(deserializer)?;
         match helper {
-            Helper::Success { value } => Ok(Imperfect::Success(value)),
-            Helper::Partial { value, loss } => Ok(Imperfect::Partial(value, loss)),
-            Helper::Failure { error, loss } => Ok(Imperfect::Failure(error, loss)),
+            Helper::True { value } => Ok(Imperfect::True(value)),
+            Helper::Maybe { value, loss } => Ok(Imperfect::Maybe(value, loss)),
+            Helper::False { error, loss } => Ok(Imperfect::False(error, loss)),
         }
     }
 }
@@ -325,73 +318,73 @@ where
 /// monomorphizations that never exercise certain match arms.
 fn propagate_loss<T, E, L: Loss>(loss: L, next: Imperfect<T, E, L>) -> Imperfect<T, E, L> {
     match next {
-        Imperfect::Success(u) => Imperfect::Partial(u, loss),
-        Imperfect::Partial(u, loss2) => Imperfect::Partial(u, loss.combine(loss2)),
-        Imperfect::Failure(e, loss2) => Imperfect::Failure(e, loss.combine(loss2)),
+        Imperfect::True(u) => Imperfect::Maybe(u, loss),
+        Imperfect::Maybe(u, loss2) => Imperfect::Maybe(u, loss.combine(loss2)),
+        Imperfect::False(e, loss2) => Imperfect::False(e, loss.combine(loss2)),
     }
 }
 
 impl<T, E, L: Loss> Imperfect<T, E, L> {
     // --- Constructors ---
 
-    /// Construct a success. Alias for `Success(value)`.
-    pub fn success(value: T) -> Self {
-        Imperfect::Success(value)
+    /// Construct a success. Alias for `True(value)`.
+    pub fn r#true(value: T) -> Self {
+        Imperfect::True(value)
     }
 
-    /// Construct a partial result with measured loss. Alias for `Partial(value, loss)`.
-    pub fn partial(value: T, loss: L) -> Self {
-        Imperfect::Partial(value, loss)
+    /// Construct a partial result with measured loss. Alias for `Maybe(value, loss)`.
+    pub fn maybe(value: T, loss: L) -> Self {
+        Imperfect::Maybe(value, loss)
     }
 
     /// Construct a failure with zero accumulated loss.
-    pub fn failure(error: E) -> Self {
-        Imperfect::Failure(error, L::zero())
+    pub fn r#false(error: E) -> Self {
+        Imperfect::False(error, L::zero())
     }
 
     /// Construct a failure carrying accumulated loss from prior steps.
-    pub fn failure_with_loss(error: E, loss: L) -> Self {
-        Imperfect::Failure(error, loss)
+    pub fn false_with_loss(error: E, loss: L) -> Self {
+        Imperfect::False(error, loss)
     }
 
     // --- Queries ---
 
-    /// Returns `true` if the result has a value (Success or Partial).
+    /// Returns `true` if the result has a value (True or Maybe).
     pub fn is_ok(&self) -> bool {
         !self.is_err()
     }
 
-    /// Returns `true` if this is a Partial result.
-    pub fn is_partial(&self) -> bool {
-        matches!(self, Imperfect::Partial(_, _))
+    /// Returns `true` if this is a Maybe result.
+    pub fn is_maybe(&self) -> bool {
+        matches!(self, Imperfect::Maybe(_, _))
     }
 
-    /// Returns `true` if this is a Failure.
+    /// Returns `true` if this is a False.
     pub fn is_err(&self) -> bool {
-        matches!(self, Imperfect::Failure(_, _))
+        matches!(self, Imperfect::False(_, _))
     }
 
-    /// Extract the value, discarding loss information. Returns `None` on Failure.
+    /// Extract the value, discarding loss information. Returns `None` on False.
     pub fn ok(self) -> Option<T> {
         match self {
-            Imperfect::Success(v) | Imperfect::Partial(v, _) => Some(v),
-            Imperfect::Failure(_, _) => None,
+            Imperfect::True(v) | Imperfect::Maybe(v, _) => Some(v),
+            Imperfect::False(_, _) => None,
         }
     }
 
-    /// Extract the error. Returns `None` on Success or Partial.
+    /// Extract the error. Returns `None` on True or Maybe.
     pub fn err(self) -> Option<E> {
         match self {
-            Imperfect::Failure(e, _) => Some(e),
+            Imperfect::False(e, _) => Some(e),
             _ => None,
         }
     }
 
-    /// Extract the value, panicking on Failure with the given message.
+    /// Extract the value, panicking on False with the given message.
     ///
     /// Consistent with `Result::expect` semantics adapted to ternary functor:
-    /// returns `T` from `Success` OR `Partial` (both carry value — Yellow is
-    /// value-present-with-loss, not value-absent). Panics on `Failure` (Red)
+    /// returns `T` from `True` OR `Maybe` (both carry value — Yellow is
+    /// value-present-with-loss, not value-absent). Panics on `False` (Red)
     /// with the given message + Debug representation of the error carrier.
     ///
     /// # Naming per Alex 2026-09-02
@@ -407,15 +400,15 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
         E: std::fmt::Debug,
     {
         match self {
-            Imperfect::Success(t) | Imperfect::Partial(t, _) => t,
-            Imperfect::Failure(e, _loss) => panic!("{}: Red = {:?}", msg, e),
+            Imperfect::True(t) | Imperfect::Maybe(t, _) => t,
+            Imperfect::False(e, _loss) => panic!("{}: Red = {:?}", msg, e),
         }
     }
 
-    /// Extract the value, panicking on Failure with a default message.
+    /// Extract the value, panicking on False with a default message.
     ///
     /// Consistent with `Result::unwrap` semantics adapted to ternary functor:
-    /// returns `T` from `Success` or `Partial`; panics on `Failure`.
+    /// returns `T` from `True` or `Maybe`; panics on `False`.
     pub fn unwrap(self) -> T
     where
         E: std::fmt::Debug,
@@ -423,23 +416,23 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
         self.expect("called `Imperfect::unwrap()` on a Red value")
     }
 
-    /// Extract the error, panicking on Success/Partial with the given message.
+    /// Extract the error, panicking on True/Maybe with the given message.
     ///
     /// Ternary-functor analog of `Result::expect_err`: panics on Green
-    /// (Success) OR Yellow (Partial) since both carry value not error; returns
-    /// `E` from Red (Failure).
+    /// (True) OR Yellow (Maybe) since both carry value not error; returns
+    /// `E` from Red (False).
     pub fn expect_err(self, msg: &str) -> E
     where
         T: std::fmt::Debug,
     {
         match self {
-            Imperfect::Success(t) => panic!("{}: Green = {:?}", msg, t),
-            Imperfect::Partial(t, _) => panic!("{}: Yellow = {:?}", msg, t),
-            Imperfect::Failure(e, _) => e,
+            Imperfect::True(t) => panic!("{}: Green = {:?}", msg, t),
+            Imperfect::Maybe(t, _) => panic!("{}: Yellow = {:?}", msg, t),
+            Imperfect::False(e, _) => e,
         }
     }
 
-    /// Extract the error, panicking on Success/Partial with a default message.
+    /// Extract the error, panicking on True/Maybe with a default message.
     pub fn unwrap_err(self) -> E
     where
         T: std::fmt::Debug,
@@ -447,7 +440,7 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
         self.expect_err("called `Imperfect::unwrap_err()` on a Green/Yellow value")
     }
 
-    /// Extract the error and accumulated loss. Returns `None` on Success or Partial.
+    /// Extract the error and accumulated loss. Returns `None` on True or Maybe.
     ///
     /// Unlike `.err()` which drops the loss, this returns both the error and the
     /// loss that accumulated before the failure. This is information you can't
@@ -455,60 +448,60 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
     /// type, but the pre-failure loss cannot.
     pub fn err_with_loss(self) -> Option<(E, L)> {
         match self {
-            Imperfect::Failure(e, l) => Some((e, l)),
+            Imperfect::False(e, l) => Some((e, l)),
             _ => None,
         }
     }
 
-    /// The loss incurred. Zero for Success, carried for Partial and Failure.
+    /// The loss incurred. Zero for True, carried for Maybe and False.
     ///
-    /// Failure carries the accumulated loss from before the failure — the cost
+    /// False carries the accumulated loss from before the failure — the cost
     /// of getting here. If you need `L::total()`, check `is_err()`.
     pub fn loss(&self) -> L {
         match self {
-            Imperfect::Success(_) => L::zero(),
-            Imperfect::Partial(_, l) => l.clone(),
-            Imperfect::Failure(_, l) => l.clone(),
+            Imperfect::True(_) => L::zero(),
+            Imperfect::Maybe(_, l) => l.clone(),
+            Imperfect::False(_, l) => l.clone(),
         }
     }
 
     /// Borrow the inner value and error without consuming `self`.
     pub fn as_ref(&self) -> Imperfect<&T, &E, L> {
         match self {
-            Imperfect::Success(t) => Imperfect::Success(t),
-            Imperfect::Partial(t, l) => Imperfect::Partial(t, l.clone()),
-            Imperfect::Failure(e, l) => Imperfect::Failure(e, l.clone()),
+            Imperfect::True(t) => Imperfect::True(t),
+            Imperfect::Maybe(t, l) => Imperfect::Maybe(t, l.clone()),
+            Imperfect::False(e, l) => Imperfect::False(e, l.clone()),
         }
     }
 
     /// Transform the value, preserving loss and failure.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Imperfect<U, E, L> {
         match self {
-            Imperfect::Success(t) => Imperfect::Success(f(t)),
-            Imperfect::Partial(t, l) => Imperfect::Partial(f(t), l),
-            Imperfect::Failure(e, l) => Imperfect::Failure(e, l),
+            Imperfect::True(t) => Imperfect::True(f(t)),
+            Imperfect::Maybe(t, l) => Imperfect::Maybe(f(t), l),
+            Imperfect::False(e, l) => Imperfect::False(e, l),
         }
     }
 
     /// Transform the error, preserving value and loss.
     pub fn map_err<F>(self, f: impl FnOnce(E) -> F) -> Imperfect<T, F, L> {
         match self {
-            Imperfect::Success(t) => Imperfect::Success(t),
-            Imperfect::Partial(t, l) => Imperfect::Partial(t, l),
-            Imperfect::Failure(e, l) => Imperfect::Failure(f(e), l),
+            Imperfect::True(t) => Imperfect::True(t),
+            Imperfect::Maybe(t, l) => Imperfect::Maybe(t, l),
+            Imperfect::False(e, l) => Imperfect::False(f(e), l),
         }
     }
 
     /// Terni-functor bind. Chain an operation, accumulating loss.
     ///
-    /// - Success: apply f, return its result
-    /// - Partial: apply f, combine losses
-    /// - Failure: short-circuit, f never called
+    /// - True: apply f, return its result
+    /// - Maybe: apply f, combine losses
+    /// - False: short-circuit, f never called
     pub fn eh<U>(self, f: impl FnOnce(T) -> Imperfect<U, E, L>) -> Imperfect<U, E, L> {
         match self {
-            Imperfect::Success(t) => f(t),
-            Imperfect::Partial(t, loss) => propagate_loss(loss, f(t)),
-            Imperfect::Failure(e, loss) => Imperfect::Failure(e, loss),
+            Imperfect::True(t) => f(t),
+            Imperfect::Maybe(t, loss) => propagate_loss(loss, f(t)),
+            Imperfect::False(e, loss) => Imperfect::False(e, loss),
         }
     }
 
@@ -522,36 +515,36 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
         self.eh(f)
     }
 
-    /// Attempt recovery from Failure. The loss carries forward.
+    /// Attempt recovery from False. The loss carries forward.
     ///
-    /// Success and Partial pass through unchanged.
-    /// Failure → recovery function → result carries the failure's accumulated loss.
+    /// True and Maybe pass through unchanged.
+    /// False → recovery function → result carries the failure's accumulated loss.
     ///
-    /// Recovery from Failure never produces Success — because the failure happened.
+    /// Recovery from False never produces True — because the failure happened.
     /// The loss is real. The best you can do is recover a value and carry the cost.
     pub fn recover(self, f: impl FnOnce(E) -> Imperfect<T, E, L>) -> Imperfect<T, E, L> {
         match self {
-            Imperfect::Success(v) => Imperfect::Success(v),
-            Imperfect::Partial(v, l) => Imperfect::Partial(v, l),
-            Imperfect::Failure(e, loss) => match f(e) {
-                Imperfect::Success(v) => Imperfect::Partial(v, loss),
-                Imperfect::Partial(v, l2) => Imperfect::Partial(v, loss.combine(l2)),
-                Imperfect::Failure(e2, l2) => Imperfect::Failure(e2, loss.combine(l2)),
+            Imperfect::True(v) => Imperfect::True(v),
+            Imperfect::Maybe(v, l) => Imperfect::Maybe(v, l),
+            Imperfect::False(e, loss) => match f(e) {
+                Imperfect::True(v) => Imperfect::Maybe(v, loss),
+                Imperfect::Maybe(v, l2) => Imperfect::Maybe(v, loss.combine(l2)),
+                Imperfect::False(e2, l2) => Imperfect::False(e2, loss.combine(l2)),
             },
         }
     }
 
-    /// Recover a default value from Failure. Always produces Partial.
+    /// Recover a default value from False. Always produces Maybe.
     /// You can't un-fail. But you can get something back. The loss survives.
     pub fn unwrap_or_else(self, f: impl FnOnce(E) -> T) -> Imperfect<T, E, L> {
         match self {
-            Imperfect::Success(v) => Imperfect::Success(v),
-            Imperfect::Partial(v, l) => Imperfect::Partial(v, l),
-            Imperfect::Failure(e, loss) => Imperfect::Partial(f(e), loss),
+            Imperfect::True(v) => Imperfect::True(v),
+            Imperfect::Maybe(v, l) => Imperfect::Maybe(v, l),
+            Imperfect::False(e, loss) => Imperfect::Maybe(f(e), loss),
         }
     }
 
-    /// Recover with a static default. Always produces Partial on Failure.
+    /// Recover with a static default. Always produces Maybe on False.
     pub fn unwrap_or(self, default: T) -> Imperfect<T, E, L> {
         self.unwrap_or_else(|_| default)
     }
@@ -561,19 +554,19 @@ impl<T, E, L: Loss> Imperfect<T, E, L> {
     /// Deprecated in favor of [`eh`](Self::eh) / [`imp`](Self::imp) / [`tri`](Self::tri).
     /// Kept for backward compatibility.
     ///
-    /// - Success + next → next (no loss to propagate)
-    /// - Partial(_, loss) + Success(v) → Partial(v, loss)
-    /// - Partial(_, loss1) + Partial(v, loss2) → Partial(v, loss1.combine(loss2))
-    /// - Partial(_, loss1) + Failure(e, loss2) → Failure(e, loss1.combine(loss2))
-    /// - Failure(e, loss) + anything → Failure(e, loss) (short-circuits, `next` is discarded)
+    /// - True + next → next (no loss to propagate)
+    /// - Maybe(_, loss) + True(v) → Maybe(v, loss)
+    /// - Maybe(_, loss1) + Maybe(v, loss2) → Maybe(v, loss1.combine(loss2))
+    /// - Maybe(_, loss1) + False(e, loss2) → False(e, loss1.combine(loss2))
+    /// - False(e, loss) + anything → False(e, loss) (short-circuits, `next` is discarded)
     pub fn compose<T2, E2>(self, next: Imperfect<T2, E2, L>) -> Imperfect<T2, E2, L>
     where
         E: Into<E2>,
     {
         match self {
-            Imperfect::Failure(e, loss) => Imperfect::Failure(e.into(), loss),
-            Imperfect::Success(_) => next,
-            Imperfect::Partial(_, loss) => propagate_loss(loss, next),
+            Imperfect::False(e, loss) => Imperfect::False(e.into(), loss),
+            Imperfect::True(_) => next,
+            Imperfect::Maybe(_, loss) => propagate_loss(loss, next),
         }
     }
 }
@@ -599,15 +592,15 @@ impl<L: Loss> Eh<L> {
     /// Returns `Result<T, E>` for use with `?`.
     pub fn eh<T, E>(&mut self, imp: Imperfect<T, E, L>) -> Result<T, E> {
         match imp {
-            Imperfect::Success(t) => Ok(t),
-            Imperfect::Partial(t, loss) => {
+            Imperfect::True(t) => Ok(t),
+            Imperfect::Maybe(t, loss) => {
                 self.accumulated = Some(match self.accumulated.take() {
                     Some(existing) => existing.combine(loss),
                     None => loss,
                 });
                 Ok(t)
             }
-            Imperfect::Failure(e, loss) => {
+            Imperfect::False(e, loss) => {
                 self.accumulated = Some(match self.accumulated.take() {
                     Some(existing) => existing.combine(loss),
                     None => loss,
@@ -628,11 +621,11 @@ impl<L: Loss> Eh<L> {
     }
 
     /// Wrap a final value with accumulated loss.
-    /// Success if no loss accumulated. Partial if any did.
+    /// True if no loss accumulated. Maybe if any did.
     pub fn finish<T, E>(self, value: T) -> Imperfect<T, E, L> {
         match self.accumulated {
-            Some(loss) => Imperfect::Partial(value, loss),
-            None => Imperfect::Success(value),
+            Some(loss) => Imperfect::Maybe(value, loss),
+            None => Imperfect::True(value),
         }
     }
 
@@ -681,8 +674,8 @@ impl<T, E, L: Loss> IntoEh<T, E, L> for Result<T, E> {
 impl<T, E, L: Loss> From<Result<T, E>> for Imperfect<T, E, L> {
     fn from(r: Result<T, E>) -> Self {
         match r {
-            Ok(v) => Imperfect::Success(v),
-            Err(e) => Imperfect::Failure(e, L::zero()),
+            Ok(v) => Imperfect::True(v),
+            Err(e) => Imperfect::False(e, L::zero()),
         }
     }
 }
@@ -690,19 +683,19 @@ impl<T, E, L: Loss> From<Result<T, E>> for Imperfect<T, E, L> {
 impl<T, E, L: Loss> From<Imperfect<T, E, L>> for Result<T, E> {
     fn from(i: Imperfect<T, E, L>) -> Self {
         match i {
-            Imperfect::Success(v) | Imperfect::Partial(v, _) => Ok(v),
-            Imperfect::Failure(e, _) => Err(e),
+            Imperfect::True(v) | Imperfect::Maybe(v, _) => Ok(v),
+            Imperfect::False(e, _) => Err(e),
         }
     }
 }
 
-/// `None` maps to `Failure(())` because absence is total loss — there is no
-/// value and no meaningful error to report. `Some(v)` maps to `Success(v)`.
+/// `None` maps to `False(())` because absence is total loss — there is no
+/// value and no meaningful error to report. `Some(v)` maps to `True(v)`.
 impl<T, L: Loss> From<Option<T>> for Imperfect<T, (), L> {
     fn from(o: Option<T>) -> Self {
         match o {
-            Some(v) => Imperfect::Success(v),
-            None => Imperfect::Failure((), L::zero()),
+            Some(v) => Imperfect::True(v),
+            None => Imperfect::False((), L::zero()),
         }
     }
 }
@@ -1039,26 +1032,26 @@ pub type Measurement<E, L> = Imperfect<(), E, L>;
 impl<E, L: Loss> Measurement<E, L> {
     /// The geometry didn't move.
     pub fn settled() -> Self {
-        Imperfect::Success(())
+        Imperfect::True(())
     }
 
     /// The geometry moved. Here's the cost.
     pub fn measured(loss: L) -> Self {
         if loss.is_zero() {
-            Imperfect::Success(())
+            Imperfect::True(())
         } else {
-            Imperfect::Partial((), loss)
+            Imperfect::Maybe((), loss)
         }
     }
 
     /// The measurement broke.
     pub fn failed(error: E, loss: L) -> Self {
-        Imperfect::Failure(error, loss)
+        Imperfect::False(error, loss)
     }
 
     /// Did the geometry move?
     pub fn is_settled(&self) -> bool {
-        matches!(self, Imperfect::Success(_))
+        matches!(self, Imperfect::True(_))
     }
 
     /// Did the geometry move? (inverse of is_settled)
@@ -1067,19 +1060,19 @@ impl<E, L: Loss> Measurement<E, L> {
     }
 
     /// Accumulate another measurement. If either moved, the result moved.
-    /// Loss combines, `self` then `other`, in every case, including Failure:
-    /// a Failure keeps its error (the first one, if both failed) and carries
+    /// Loss combines, `self` then `other`, in every case, including False:
+    /// a False keeps its error (the first one, if both failed) and carries
     /// the loss of both sides.
     pub fn accumulate(self, other: Self) -> Self {
         match (self, other) {
-            (Imperfect::Success(_), Imperfect::Success(_)) => Imperfect::Success(()),
-            (Imperfect::Success(_), Imperfect::Partial(_, l)) => Imperfect::Partial((), l),
-            (Imperfect::Partial(_, l), Imperfect::Success(_)) => Imperfect::Partial((), l),
-            (Imperfect::Partial(_, l1), Imperfect::Partial(_, l2)) => {
-                Imperfect::Partial((), l1.combine(l2))
+            (Imperfect::True(_), Imperfect::True(_)) => Imperfect::True(()),
+            (Imperfect::True(_), Imperfect::Maybe(_, l)) => Imperfect::Maybe((), l),
+            (Imperfect::Maybe(_, l), Imperfect::True(_)) => Imperfect::Maybe((), l),
+            (Imperfect::Maybe(_, l1), Imperfect::Maybe(_, l2)) => {
+                Imperfect::Maybe((), l1.combine(l2))
             }
-            (Imperfect::Failure(e, l1), other) => Imperfect::Failure(e, l1.combine(other.loss())),
-            (this, Imperfect::Failure(e, l2)) => Imperfect::Failure(e, this.loss().combine(l2)),
+            (Imperfect::False(e, l1), other) => Imperfect::False(e, l1.combine(other.loss())),
+            (this, Imperfect::False(e, l2)) => Imperfect::False(e, this.loss().combine(l2)),
         }
     }
 }
@@ -1170,10 +1163,10 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // --- accumulate never drops loss across a Failure ---
+    // --- accumulate never drops loss across a False ---
     //
     // Order is `self` then `other`: `self_loss.combine(other_loss)`, the same
-    // order the Partial+Partial arm uses. A located Vec appends, so the order
+    // order the Maybe+Maybe arm uses. A located Vec appends, so the order
     // is visible in the result.
 
     type VLoss = Located<Vec<String>>;
@@ -1191,7 +1184,7 @@ mod tests {
             Measurement::failed(MeasureError::Disconnected, vloss(&["l2"]));
         assert_eq!(
             a.accumulate(b),
-            Imperfect::Failure(MeasureError::Disconnected, vloss(&["l1", "l2"]))
+            Imperfect::False(MeasureError::Disconnected, vloss(&["l1", "l2"]))
         );
     }
 
@@ -1202,7 +1195,7 @@ mod tests {
         let b: Measurement<MeasureError, VLoss> = Measurement::measured(vloss(&["l1"]));
         assert_eq!(
             a.accumulate(b),
-            Imperfect::Failure(MeasureError::Disconnected, vloss(&["l2", "l1"]))
+            Imperfect::False(MeasureError::Disconnected, vloss(&["l2", "l1"]))
         );
     }
 
@@ -1210,7 +1203,7 @@ mod tests {
     fn measurement_accumulate_partial_then_settled_keeps_the_loss() {
         let a: Measurement<&str, VLoss> = Measurement::measured(vloss(&["l"]));
         let b: Measurement<&str, VLoss> = Measurement::settled();
-        assert_eq!(a.accumulate(b), Imperfect::Partial((), vloss(&["l"])));
+        assert_eq!(a.accumulate(b), Imperfect::Maybe((), vloss(&["l"])));
     }
 
     #[test]
@@ -1219,7 +1212,7 @@ mod tests {
         let b: Measurement<&str, VLoss> = Measurement::failed("second", vloss(&["l2"]));
         assert_eq!(
             a.accumulate(b),
-            Imperfect::Failure("first", vloss(&["l1", "l2"]))
+            Imperfect::False("first", vloss(&["l1", "l2"]))
         );
     }
 
@@ -1227,8 +1220,8 @@ mod tests {
     fn measurement_accumulate_failure_settled_keeps_loss_either_order() {
         let f = || -> Measurement<&str, VLoss> { Measurement::failed("e", vloss(&["l"])) };
         let s = || -> Measurement<&str, VLoss> { Measurement::settled() };
-        assert_eq!(f().accumulate(s()), Imperfect::Failure("e", vloss(&["l"])));
-        assert_eq!(s().accumulate(f()), Imperfect::Failure("e", vloss(&["l"])));
+        assert_eq!(f().accumulate(s()), Imperfect::False("e", vloss(&["l"])));
+        assert_eq!(s().accumulate(f()), Imperfect::False("e", vloss(&["l"])));
     }
 
     #[test]
@@ -1237,38 +1230,38 @@ mod tests {
         let f: Measurement<&str, Counted> = Measurement::failed("e", Counted::total());
         assert_eq!(
             p.clone().accumulate(f.clone()),
-            Imperfect::Failure("e", Counted::total())
+            Imperfect::False("e", Counted::total())
         );
-        assert_eq!(f.accumulate(p), Imperfect::Failure("e", Counted::total()));
+        assert_eq!(f.accumulate(p), Imperfect::False("e", Counted::total()));
 
         let p: Measurement<&str, Counted> = Measurement::measured(Counted::total());
         let f: Measurement<&str, Counted> = Measurement::failed("e", Readings::one(3, "count"));
         assert_eq!(
             p.clone().accumulate(f.clone()),
-            Imperfect::Failure("e", Counted::total())
+            Imperfect::False("e", Counted::total())
         );
-        assert_eq!(f.accumulate(p), Imperfect::Failure("e", Counted::total()));
+        assert_eq!(f.accumulate(p), Imperfect::False("e", Counted::total()));
     }
 
     /// Property: for every pair of losses and every case pairing that
-    /// involves a Failure, the accumulated loss is `self.combine(other)`.
+    /// involves a False, the accumulated loss is `self.combine(other)`.
     fn accumulate_keeps_loss_law<L: Loss + PartialEq + std::fmt::Debug>(samples: &[L]) {
         for l1 in samples {
             for l2 in samples {
-                let p1: Measurement<&str, L> = Imperfect::Partial((), l1.clone());
-                let f1: Measurement<&str, L> = Imperfect::Failure("a", l1.clone());
-                let f2: Measurement<&str, L> = Imperfect::Failure("b", l2.clone());
-                let p2: Measurement<&str, L> = Imperfect::Partial((), l2.clone());
+                let p1: Measurement<&str, L> = Imperfect::Maybe((), l1.clone());
+                let f1: Measurement<&str, L> = Imperfect::False("a", l1.clone());
+                let f2: Measurement<&str, L> = Imperfect::False("b", l2.clone());
+                let p2: Measurement<&str, L> = Imperfect::Maybe((), l2.clone());
                 let both = l1.clone().combine(l2.clone());
                 assert_eq!(
                     p1.accumulate(f2.clone()),
-                    Imperfect::Failure("b", both.clone())
+                    Imperfect::False("b", both.clone())
                 );
                 assert_eq!(
                     f1.clone().accumulate(p2),
-                    Imperfect::Failure("a", both.clone())
+                    Imperfect::False("a", both.clone())
                 );
-                assert_eq!(f1.accumulate(f2), Imperfect::Failure("a", both));
+                assert_eq!(f1.accumulate(f2), Imperfect::False("a", both));
             }
         }
     }
@@ -1309,86 +1302,86 @@ mod tests {
 
     #[test]
     fn ok_is_ok() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         assert!(i.is_ok());
-        assert!(!i.is_partial());
+        assert!(!i.is_maybe());
         assert!(!i.is_err());
     }
 
     #[test]
     fn partial_is_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         assert!(i.is_ok());
-        assert!(i.is_partial());
+        assert!(i.is_maybe());
         assert!(!i.is_err());
     }
 
     #[test]
     fn err_is_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert!(!i.is_ok());
-        assert!(!i.is_partial());
+        assert!(!i.is_maybe());
         assert!(i.is_err());
     }
 
     #[test]
     fn ok_returns_value() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         assert_eq!(i.ok(), Some(42));
     }
 
     #[test]
     fn partial_ok_returns_value() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(1, "fixed point"));
         assert_eq!(i.ok(), Some(42));
     }
 
     #[test]
     fn err_ok_returns_none() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(i.ok(), None);
     }
 
     #[test]
     fn err_returns_error() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(i.err(), Some("oops".into()));
     }
 
     #[test]
     fn ok_err_returns_none() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         assert_eq!(i.err(), None);
     }
 
     #[test]
     fn loss_ok_is_zero() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         assert!(i.loss().is_zero());
     }
 
     #[test]
     fn loss_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
 
     #[test]
     fn loss_err_carries_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(7, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(7, "fixed point"));
         assert_eq!(i.loss().steps_under("fixed point"), Some(7));
     }
 
     #[test]
     fn as_ref_ok() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         let r = i.as_ref();
         assert_eq!(r.ok(), Some(&42));
     }
@@ -1396,23 +1389,23 @@ mod tests {
     #[test]
     fn as_ref_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(1, "fixed point"));
         let r = i.as_ref();
-        assert!(r.is_partial());
+        assert!(r.is_maybe());
         assert_eq!(r.ok(), Some(&42));
     }
 
     #[test]
     fn as_ref_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let r = i.as_ref();
         assert_eq!(r.err(), Some(&"oops".to_string()));
     }
 
     #[test]
     fn map_ok() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         let m = i.map(double_u32);
         assert_eq!(m.ok(), Some(84));
     }
@@ -1420,16 +1413,16 @@ mod tests {
     #[test]
     fn map_partial_preserves_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(2, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(2, "fixed point"));
         let m = i.map(double_u32);
-        assert!(m.is_partial());
+        assert!(m.is_maybe());
         assert_eq!(m.ok(), Some(84));
     }
 
     #[test]
     fn map_err_is_noop() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let m = i.map(double_u32);
         assert!(m.is_err());
     }
@@ -1437,14 +1430,14 @@ mod tests {
     #[test]
     fn map_err_transforms_error() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let m = i.map_err(|e| e.len());
         assert_eq!(m.err(), Some(4));
     }
 
     #[test]
     fn map_err_success_passes_through() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(7);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(7);
         let m = i.map_err(|_e| 99usize);
         assert_eq!(m.ok(), Some(7));
     }
@@ -1452,9 +1445,9 @@ mod tests {
     #[test]
     fn map_err_partial_passes_through() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         let m = i.map_err(|_e| 99usize);
-        assert!(m.is_partial());
+        assert!(m.is_maybe());
         assert_eq!(m.loss().steps_under("fixed point"), Some(3));
         assert_eq!(m.ok(), Some(42));
     }
@@ -1463,50 +1456,50 @@ mod tests {
 
     #[test]
     fn partial_eq_success_equal() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
-        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
+        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
         assert_eq!(a, b);
     }
 
     #[test]
     fn partial_eq_success_not_equal() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
-        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
+        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(2);
         assert_ne!(a, b);
     }
 
     #[test]
     fn partial_eq_partial_equal() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(5, ConvergenceLoss::new(1, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(5, ConvergenceLoss::new(1, "fixed point"));
         assert_eq!(a, b);
     }
 
     #[test]
     fn partial_eq_partial_not_equal_value() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(5, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(5, ConvergenceLoss::new(1, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(6, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(6, ConvergenceLoss::new(1, "fixed point"));
         assert_ne!(a, b);
     }
 
     #[test]
     fn partial_eq_failure_equal() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("err".into(), ConvergenceLoss::new(0, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("err".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_eq!(a, b);
     }
 
     #[test]
     fn partial_eq_different_variants_not_equal() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("err".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("err".into(), ConvergenceLoss::new(0, "fixed point"));
         assert_ne!(a, b);
     }
 
@@ -1514,28 +1507,28 @@ mod tests {
 
     #[test]
     fn compose_ok_ok() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
-        let b: Imperfect<&str, String, ConvergenceLoss> = Imperfect::Success("hi");
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
+        let b: Imperfect<&str, String, ConvergenceLoss> = Imperfect::True("hi");
         let c = a.compose(b);
-        assert!(matches!(c, Imperfect::Success("hi")));
+        assert!(matches!(c, Imperfect::True("hi")));
     }
 
     #[test]
     fn compose_ok_partial() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(2, ConvergenceLoss::new(3, "fixed point"));
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         assert_eq!(c.loss().steps_under("fixed point"), Some(3));
         assert_eq!(c.ok(), Some(2));
     }
 
     #[test]
     fn compose_ok_err() {
-        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(1);
+        let a: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(1);
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("fail".into(), ConvergenceLoss::new(0, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
     }
@@ -1543,10 +1536,10 @@ mod tests {
     #[test]
     fn compose_partial_ok_carries_loss() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
-        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
+            Imperfect::Maybe(1, ConvergenceLoss::new(3, "fixed point"));
+        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(2);
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         assert_eq!(c.loss().steps_under("fixed point"), Some(3));
         assert_eq!(c.ok(), Some(2));
     }
@@ -1554,11 +1547,11 @@ mod tests {
     #[test]
     fn compose_partial_partial_accumulates() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::Maybe(2, ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         // ConvergenceLoss::combine takes max
         assert_eq!(c.loss().steps_under("fixed point"), Some(5));
         assert_eq!(c.ok(), Some(2));
@@ -1567,9 +1560,9 @@ mod tests {
     #[test]
     fn compose_partial_err() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("fail".into(), ConvergenceLoss::new(0, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
     }
@@ -1577,8 +1570,8 @@ mod tests {
     #[test]
     fn compose_err_shortcircuits() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(0, "fixed point"));
-        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
+            Imperfect::False("fail".into(), ConvergenceLoss::new(0, "fixed point"));
+        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(2);
         let c = a.compose(b);
         assert!(c.is_err());
         assert_eq!(c.err(), Some("fail".into()));
@@ -1602,7 +1595,7 @@ mod tests {
 
     #[test]
     fn into_result_ok() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Ok(42));
     }
@@ -1610,7 +1603,7 @@ mod tests {
     #[test]
     fn into_result_partial_keeps_value() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(1, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Ok(42));
     }
@@ -1618,7 +1611,7 @@ mod tests {
     #[test]
     fn into_result_err() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(0, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(0, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Err("oops".into()));
     }
@@ -1709,8 +1702,8 @@ mod tests {
     #[test]
     fn imperfect_with_convergence_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
-        assert!(i.is_partial());
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
+        assert!(i.is_maybe());
         assert_eq!(i.loss().steps_under("fixed point"), Some(3));
         assert_eq!(i.ok(), Some(42));
     }
@@ -1718,7 +1711,7 @@ mod tests {
     #[test]
     fn imperfect_convergence_map() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(10, ConvergenceLoss::new(2, "fixed point"));
+            Imperfect::Maybe(10, ConvergenceLoss::new(2, "fixed point"));
         let m = i.map(|v| v * 3);
         assert_eq!(m.loss().steps_under("fixed point"), Some(2));
         assert_eq!(m.ok(), Some(30));
@@ -1727,11 +1720,11 @@ mod tests {
     #[test]
     fn imperfect_convergence_compose() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(2, ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::Maybe(2, ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         assert_eq!(c.loss().steps_under("fixed point"), Some(5));
         assert_eq!(c.ok(), Some(2));
     }
@@ -1815,8 +1808,8 @@ mod tests {
     #[test]
     fn imperfect_with_aperture_loss() {
         let i: Imperfect<Vec<f64>, String, ApertureLoss> =
-            Imperfect::Partial(vec![1.0, 0.0, 3.0, 0.0], ApertureLoss::new(vec![1, 3], 4));
-        assert!(i.is_partial());
+            Imperfect::Maybe(vec![1.0, 0.0, 3.0, 0.0], ApertureLoss::new(vec![1, 3], 4));
+        assert!(i.is_maybe());
         assert_eq!(i.loss().dark_dims_under(4), Some(vec![1, 3]));
         assert_eq!(i.loss().aperture(), Some(0.5));
     }
@@ -1824,7 +1817,7 @@ mod tests {
     #[test]
     fn imperfect_aperture_map() {
         let i: Imperfect<u32, String, ApertureLoss> =
-            Imperfect::Partial(10, ApertureLoss::new(vec![0], 3));
+            Imperfect::Maybe(10, ApertureLoss::new(vec![0], 3));
         let m = i.map(|v| v + 1);
         assert_eq!(m.loss().dark_dims_under(3), Some(vec![0]));
         assert_eq!(m.ok(), Some(11));
@@ -1833,11 +1826,11 @@ mod tests {
     #[test]
     fn imperfect_aperture_compose() {
         let a: Imperfect<u32, String, ApertureLoss> =
-            Imperfect::Partial(1, ApertureLoss::new(vec![0], 4));
+            Imperfect::Maybe(1, ApertureLoss::new(vec![0], 4));
         let b: Imperfect<u32, String, ApertureLoss> =
-            Imperfect::Partial(2, ApertureLoss::new(vec![2], 4));
+            Imperfect::Maybe(2, ApertureLoss::new(vec![2], 4));
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         assert_eq!(c.loss().dark_dims_under(4), Some(vec![0, 2]));
         assert_eq!(c.ok(), Some(2));
     }
@@ -1939,8 +1932,8 @@ mod tests {
 
     #[test]
     fn expect_and_unwrap_return_the_value_of_success_and_partial() {
-        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
-        let p: Imperfect<i32, &str, VLoss> = Imperfect::Partial(2, vloss(&["l"]));
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::True(1);
+        let p: Imperfect<i32, &str, VLoss> = Imperfect::Maybe(2, vloss(&["l"]));
         assert_eq!(s.clone().expect("green"), 1);
         assert_eq!(p.clone().expect("yellow"), 2);
         assert_eq!(s.unwrap(), 1);
@@ -1950,20 +1943,20 @@ mod tests {
     #[test]
     #[should_panic(expected = "needed it: Red = \"boom\"")]
     fn expect_panics_on_failure_with_the_message_and_the_error() {
-        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", vloss(&["l"]));
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::False("boom", vloss(&["l"]));
         f.expect("needed it");
     }
 
     #[test]
     #[should_panic(expected = "called `Imperfect::unwrap()` on a Red value: Red = \"boom\"")]
     fn unwrap_panics_on_failure() {
-        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", VLoss::zero());
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::False("boom", VLoss::zero());
         f.unwrap();
     }
 
     #[test]
     fn expect_err_and_unwrap_err_return_the_error_of_failure() {
-        let f: Imperfect<i32, &str, VLoss> = Imperfect::Failure("boom", vloss(&["l"]));
+        let f: Imperfect<i32, &str, VLoss> = Imperfect::False("boom", vloss(&["l"]));
         assert_eq!(f.clone().expect_err("red"), "boom");
         assert_eq!(f.unwrap_err(), "boom");
     }
@@ -1971,14 +1964,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "wanted red: Green = 1")]
     fn expect_err_panics_on_success() {
-        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::True(1);
         s.expect_err("wanted red");
     }
 
     #[test]
     #[should_panic(expected = "wanted red: Yellow = 2")]
     fn expect_err_panics_on_partial() {
-        let p: Imperfect<i32, &str, VLoss> = Imperfect::Partial(2, vloss(&["l"]));
+        let p: Imperfect<i32, &str, VLoss> = Imperfect::Maybe(2, vloss(&["l"]));
         p.expect_err("wanted red");
     }
 
@@ -1987,15 +1980,15 @@ mod tests {
         expected = "called `Imperfect::unwrap_err()` on a Green/Yellow value: Green = 1"
     )]
     fn unwrap_err_panics_on_success() {
-        let s: Imperfect<i32, &str, VLoss> = Imperfect::Success(1);
+        let s: Imperfect<i32, &str, VLoss> = Imperfect::True(1);
         s.unwrap_err();
     }
 
     #[test]
     fn imperfect_with_routing_loss() {
         let i: Imperfect<String, String, RoutingLoss> =
-            Imperfect::Partial("gpt-4".into(), RoutingLoss::new(0.8, 0.15, ROUTER));
-        assert!(i.is_partial());
+            Imperfect::Maybe("gpt-4".into(), RoutingLoss::new(0.8, 0.15, ROUTER));
+        assert!(i.is_maybe());
         assert_eq!(i.loss().entropy_under(ROUTER), Some(0.8));
         assert_eq!(i.loss().runner_up_gap_under(ROUTER), Some(0.15));
     }
@@ -2003,7 +1996,7 @@ mod tests {
     #[test]
     fn imperfect_routing_map() {
         let i: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(10, RoutingLoss::new(0.5, 0.9, ROUTER));
+            Imperfect::Maybe(10, RoutingLoss::new(0.5, 0.9, ROUTER));
         let m = i.map(|v| v * 2);
         assert_eq!(m.loss().entropy_under(ROUTER), Some(0.5));
         assert_eq!(m.ok(), Some(20));
@@ -2012,11 +2005,11 @@ mod tests {
     #[test]
     fn imperfect_routing_compose() {
         let a: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(1, RoutingLoss::new(0.5, 0.8, ROUTER));
+            Imperfect::Maybe(1, RoutingLoss::new(0.5, 0.8, ROUTER));
         let b: Imperfect<u32, String, RoutingLoss> =
-            Imperfect::Partial(2, RoutingLoss::new(1.2, 0.3, ROUTER));
+            Imperfect::Maybe(2, RoutingLoss::new(1.2, 0.3, ROUTER));
         let c = a.compose(b);
-        assert!(c.is_partial());
+        assert!(c.is_maybe());
         assert_eq!(c.loss().entropy_under(ROUTER), Some(1.2));
         assert_eq!(c.loss().runner_up_gap_under(ROUTER), Some(0.3));
         assert_eq!(c.ok(), Some(2));
@@ -2026,40 +2019,40 @@ mod tests {
 
     #[test]
     fn eh_chains_success() {
-        let result: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(1)
+        let result: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(1)
             .eh(convergence_add_one)
             .eh(convergence_add_one);
-        assert_eq!(result, Imperfect::Success(3));
+        assert_eq!(result, Imperfect::True(3));
     }
 
     #[test]
     fn eh_accumulates_loss() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         )
         .eh(convergence_add_one_partial);
-        assert!(result.is_partial());
+        assert!(result.is_maybe());
         // Joined, never collapsed: both readings are kept.
         assert_eq!(result.loss(), conv(&[3, 5]));
         assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     fn convergence_add_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-        Imperfect::Success(x + 1)
+        Imperfect::True(x + 1)
     }
 
     fn convergence_add_one_partial(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-        Imperfect::Partial(x + 1, ConvergenceLoss::new(5, "fixed point"))
+        Imperfect::Maybe(x + 1, ConvergenceLoss::new(5, "fixed point"))
     }
 
     fn convergence_fail(_: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-        Imperfect::Failure("broke".into(), ConvergenceLoss::new(0, "fixed point"))
+        Imperfect::False("broke".into(), ConvergenceLoss::new(0, "fixed point"))
     }
 
     #[test]
     fn eh_shortcircuits_on_failure() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::False(
             "boom".into(),
             ConvergenceLoss::new(0, "fixed point"),
         )
@@ -2069,12 +2062,12 @@ mod tests {
 
     #[test]
     fn eh_partial_then_success_stays_partial() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         )
         .eh(convergence_add_one);
-        assert!(result.is_partial());
+        assert!(result.is_maybe());
         assert_eq!(result.clone().ok(), Some(2));
         assert_eq!(result.loss(), ConvergenceLoss::new(3, "fixed point"));
     }
@@ -2082,21 +2075,21 @@ mod tests {
     #[test]
     fn eh_success_then_partial_becomes_partial() {
         let result =
-            Imperfect::<i32, String, ConvergenceLoss>::Success(1).eh(convergence_add_one_partial);
-        assert!(result.is_partial());
+            Imperfect::<i32, String, ConvergenceLoss>::True(1).eh(convergence_add_one_partial);
+        assert!(result.is_maybe());
         assert_eq!(result.ok(), Some(2));
     }
 
     #[test]
     fn imp_alias_works() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1).imp(convergence_add_one);
-        assert_eq!(result, Imperfect::Success(2));
+        let result = Imperfect::<i32, String, ConvergenceLoss>::True(1).imp(convergence_add_one);
+        assert_eq!(result, Imperfect::True(2));
     }
 
     #[test]
     fn tri_alias_works() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1).tri(convergence_add_one);
-        assert_eq!(result, Imperfect::Success(2));
+        let result = Imperfect::<i32, String, ConvergenceLoss>::True(1).tri(convergence_add_one);
+        assert_eq!(result, Imperfect::True(2));
     }
 
     // --- Eh context struct ---
@@ -2104,7 +2097,7 @@ mod tests {
     #[test]
     fn eh_context_accumulates_loss() {
         let mut eh = Eh::new();
-        let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         ));
@@ -2115,7 +2108,7 @@ mod tests {
     #[test]
     fn eh_context_success_no_loss() {
         let mut eh: Eh<ConvergenceLoss> = Eh::new();
-        let a = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Success(1));
+        let a = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::True(1));
         assert_eq!(a, Ok(1));
         assert_eq!(eh.loss(), None);
     }
@@ -2123,7 +2116,7 @@ mod tests {
     #[test]
     fn eh_context_failure_returns_err() {
         let mut eh: Eh<ConvergenceLoss> = Eh::new();
-        let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let a: Result<i32, String> = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::False(
             "boom".into(),
             ConvergenceLoss::new(0, "fixed point"),
         ));
@@ -2133,11 +2126,11 @@ mod tests {
     #[test]
     fn eh_context_combines_losses() {
         let mut eh = Eh::new();
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         ));
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             2,
             ConvergenceLoss::new(7, "fixed point"),
         ));
@@ -2148,53 +2141,53 @@ mod tests {
     fn eh_context_finish_success_when_no_loss() {
         let eh: Eh<ConvergenceLoss> = Eh::new();
         let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(42);
-        assert_eq!(result, Imperfect::Success(42));
+        assert_eq!(result, Imperfect::True(42));
     }
 
     #[test]
     fn eh_context_finish_partial_when_loss() {
         let mut eh = Eh::new();
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(5, "fixed point"),
         ));
         let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(42);
-        assert!(result.is_partial());
+        assert!(result.is_maybe());
         assert_eq!(result.clone().ok(), Some(42));
     }
 
     #[test]
     fn eh_context_imperfect_alias() {
         let mut eh = Eh::new();
-        let a = eh.imp(Imperfect::<i32, String, ConvergenceLoss>::Success(1));
+        let a = eh.imp(Imperfect::<i32, String, ConvergenceLoss>::True(1));
         assert_eq!(a, Ok(1));
     }
 
     #[test]
     fn eh_context_tri_alias() {
         let mut eh = Eh::new();
-        let a = eh.tri(Imperfect::<i32, String, ConvergenceLoss>::Success(1));
+        let a = eh.tri(Imperfect::<i32, String, ConvergenceLoss>::True(1));
         assert_eq!(a, Ok(1));
     }
 
     fn example_pipeline(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
         let mut eh = Eh::new();
         let a: Result<i32, String> = eh.eh(if input > 0 {
-            Imperfect::Success(input)
+            Imperfect::True(input)
         } else {
-            Imperfect::Failure("negative".into(), ConvergenceLoss::new(0, "fixed point"))
+            Imperfect::False("negative".into(), ConvergenceLoss::new(0, "fixed point"))
         });
 
         match a {
             Ok(val) => eh.finish(val * 2),
-            Err(_) => Imperfect::Failure("negative".into(), ConvergenceLoss::new(0, "fixed point")),
+            Err(_) => Imperfect::False("negative".into(), ConvergenceLoss::new(0, "fixed point")),
         }
     }
 
     #[test]
     fn example_pipeline_success() {
         let result = example_pipeline(5);
-        assert_eq!(result, Imperfect::Success(10));
+        assert_eq!(result, Imperfect::True(10));
     }
 
     #[test]
@@ -2209,30 +2202,30 @@ mod tests {
         assert_eq!(eh.loss(), None);
     }
 
-    // --- Failure(E, L): failure carries accumulated loss ---
+    // --- False(E, L): failure carries accumulated loss ---
 
     #[test]
     fn failure_carries_loss_through_eh_chain() {
-        // Partial(3) -> Partial(5) -> Failure: both partial losses should combine into Failure
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        // Maybe(3) -> Maybe(5) -> False: both partial losses should combine into False
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         )
-        .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(5, "fixed point")))
+        .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(5, "fixed point")))
         .eh(convergence_fail);
         assert!(result.is_err());
-        // Failure should carry max(3, 5) = 5 from the partials, combined with the failure's own zero
+        // False should carry max(3, 5) = 5 from the partials, combined with the failure's own zero
         assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
 
     #[test]
     fn partial_then_failure_combines_losses() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         )
         .eh(|_| {
-            Imperfect::<i32, String, ConvergenceLoss>::Failure(
+            Imperfect::<i32, String, ConvergenceLoss>::False(
                 "broke".into(),
                 ConvergenceLoss::new(7, "fixed point"),
             )
@@ -2245,7 +2238,7 @@ mod tests {
     #[test]
     fn failure_loss_returns_carried_not_total() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(3, "fixed point"));
         // Should return 3, not usize::MAX
         assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
@@ -2253,14 +2246,14 @@ mod tests {
     #[test]
     fn failure_with_zero_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::zero());
+            Imperfect::False("oops".into(), ConvergenceLoss::zero());
         assert!(i.loss().is_zero());
     }
 
     #[test]
     fn err_with_loss_returns_both() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let (e, l) = i.err_with_loss().unwrap();
         assert_eq!(e, "oops");
         assert_eq!(l.steps_under("fixed point"), Some(5));
@@ -2268,36 +2261,36 @@ mod tests {
 
     #[test]
     fn err_with_loss_none_on_success() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
         assert!(i.err_with_loss().is_none());
     }
 
     #[test]
     fn err_with_loss_none_on_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         assert!(i.err_with_loss().is_none());
     }
 
     #[test]
     fn eh_context_failure_accumulates_loss() {
         let mut eh = Eh::new();
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         ));
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::False(
             "boom".into(),
             ConvergenceLoss::new(5, "fixed point"),
         ));
-        // Failure's loss accumulates into context: both readings kept.
+        // False's loss accumulates into context: both readings kept.
         assert_eq!(eh.loss(), Some(&conv(&[3, 5])));
     }
 
     #[test]
     fn eh_context_failure_alone_carries_loss() {
         let mut eh: Eh<ConvergenceLoss> = Eh::new();
-        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::False(
             "boom".into(),
             ConvergenceLoss::new(7, "fixed point"),
         ));
@@ -2307,9 +2300,9 @@ mod tests {
     #[test]
     fn compose_partial_failure_combines_loss() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(1, ConvergenceLoss::new(3, "fixed point"));
         let b: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::False("fail".into(), ConvergenceLoss::new(5, "fixed point"));
         let c = a.compose(b);
         assert!(c.is_err());
         // max(3, 5) = 5
@@ -2319,8 +2312,8 @@ mod tests {
     #[test]
     fn compose_failure_carries_loss_through() {
         let a: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("fail".into(), ConvergenceLoss::new(4, "fixed point"));
-        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(2);
+            Imperfect::False("fail".into(), ConvergenceLoss::new(4, "fixed point"));
+        let b: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(2);
         let c = a.compose(b);
         assert!(c.is_err());
         assert_eq!(c.loss().steps_under("fixed point"), Some(4));
@@ -2328,8 +2321,8 @@ mod tests {
 
     #[test]
     fn success_then_failure_carries_failure_loss() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1).eh(|_| {
-            Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::True(1).eh(|_| {
+            Imperfect::<i32, String, ConvergenceLoss>::False(
                 "broke".into(),
                 ConvergenceLoss::new(9, "fixed point"),
             )
@@ -2340,7 +2333,7 @@ mod tests {
 
     #[test]
     fn failure_propagates_through_multiple_eh() {
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+        let result = Imperfect::<i32, String, ConvergenceLoss>::False(
             "early".into(),
             ConvergenceLoss::new(3, "fixed point"),
         )
@@ -2354,7 +2347,7 @@ mod tests {
     #[test]
     fn map_err_preserves_failure_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(4, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(4, "fixed point"));
         let m = i.map_err(|e| e.len());
         assert_eq!(m.loss().steps_under("fixed point"), Some(4));
         assert_eq!(m.err(), Some(4));
@@ -2363,7 +2356,7 @@ mod tests {
     #[test]
     fn as_ref_failure_preserves_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(6, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(6, "fixed point"));
         let r = i.as_ref();
         assert!(r.is_err());
         assert_eq!(r.loss().steps_under("fixed point"), Some(6));
@@ -2380,7 +2373,7 @@ mod tests {
     #[test]
     fn into_result_failure_drops_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let r: Result<u32, String> = i.into();
         assert_eq!(r, Err("oops".into()));
     }
@@ -2397,65 +2390,64 @@ mod tests {
 
     #[test]
     fn recover_success_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
-        let result = i.recover(|_| Imperfect::Success(0));
-        assert_eq!(result, Imperfect::Success(42));
+        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
+        let result = i.recover(|_| Imperfect::True(0));
+        assert_eq!(result, Imperfect::True(42));
     }
 
     #[test]
     fn recover_partial_passes_through() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
-        let result = i.recover(|_| Imperfect::Success(0));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
+        let result = i.recover(|_| Imperfect::True(0));
         assert_eq!(
             result,
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"))
         );
     }
 
     #[test]
     fn recover_failure_to_success_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
-        let result = i.recover(|_| Imperfect::Success(99));
-        // Recovery from failure never produces Success — the loss is real
+            Imperfect::False("oops".into(), ConvergenceLoss::new(5, "fixed point"));
+        let result = i.recover(|_| Imperfect::True(99));
+        // Recovery from failure never produces True — the loss is real
         assert_eq!(
             result,
-            Imperfect::Partial(99, ConvergenceLoss::new(5, "fixed point"))
+            Imperfect::Maybe(99, ConvergenceLoss::new(5, "fixed point"))
         );
     }
 
     #[test]
     fn recover_failure_to_partial_combines_losses() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(3, "fixed point"));
-        let result = i.recover(|_| Imperfect::Partial(99, ConvergenceLoss::new(7, "fixed point")));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(3, "fixed point"));
+        let result = i.recover(|_| Imperfect::Maybe(99, ConvergenceLoss::new(7, "fixed point")));
         // Both readings kept; the furthest under one criterion is 7.
-        assert_eq!(result, Imperfect::Partial(99, conv(&[3, 7])));
+        assert_eq!(result, Imperfect::Maybe(99, conv(&[3, 7])));
     }
 
     #[test]
     fn recover_failure_to_failure_combines_losses() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("first".into(), ConvergenceLoss::new(3, "fixed point"));
-        let result = i.recover(|_| {
-            Imperfect::Failure("second".into(), ConvergenceLoss::new(7, "fixed point"))
-        });
-        assert_eq!(result, Imperfect::Failure("second".into(), conv(&[3, 7])));
+            Imperfect::False("first".into(), ConvergenceLoss::new(3, "fixed point"));
+        let result = i
+            .recover(|_| Imperfect::False("second".into(), ConvergenceLoss::new(7, "fixed point")));
+        assert_eq!(result, Imperfect::False("second".into(), conv(&[3, 7])));
     }
 
     #[test]
     fn recover_loss_accumulation_chain() {
-        // Partial(3) -> eh fails with loss(2) -> recover succeeds with loss(1)
-        let result = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        // Maybe(3) -> eh fails with loss(2) -> recover succeeds with loss(1)
+        let result = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(3, "fixed point"),
         )
-        .eh(|_| Imperfect::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point")))
-        .recover(|_| Imperfect::Partial(42, ConvergenceLoss::new(1, "fixed point")));
-        // After eh: Failure with readings [3, 2]
-        // After recover: Partial(42, [3, 2, 1]); the furthest is still 3.
-        assert_eq!(result, Imperfect::Partial(42, conv(&[3, 2, 1])));
+        .eh(|_| Imperfect::False("broke".into(), ConvergenceLoss::new(2, "fixed point")))
+        .recover(|_| Imperfect::Maybe(42, ConvergenceLoss::new(1, "fixed point")));
+        // After eh: False with readings [3, 2]
+        // After recover: Maybe(42, [3, 2, 1]); the furthest is still 3.
+        assert_eq!(result, Imperfect::Maybe(42, conv(&[3, 2, 1])));
         assert_eq!(result.loss().steps_under("fixed point"), Some(3));
     }
 
@@ -2463,31 +2455,31 @@ mod tests {
 
     #[test]
     fn unwrap_or_else_success_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
         let result = i.unwrap_or_else(|_| 0);
-        assert_eq!(result, Imperfect::Success(42));
+        assert_eq!(result, Imperfect::True(42));
     }
 
     #[test]
     fn unwrap_or_else_partial_passes_through() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         let result = i.unwrap_or_else(|_| 0);
         assert_eq!(
             result,
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"))
         );
     }
 
     #[test]
     fn unwrap_or_else_failure_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let result = i.unwrap_or_else(|e| e.len() as i32);
-        // Partial with the failure's loss
+        // Maybe with the failure's loss
         assert_eq!(
             result,
-            Imperfect::Partial(4, ConvergenceLoss::new(5, "fixed point"))
+            Imperfect::Maybe(4, ConvergenceLoss::new(5, "fixed point"))
         );
     }
 
@@ -2495,30 +2487,30 @@ mod tests {
 
     #[test]
     fn unwrap_or_success_passes_through() {
-        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
         let result = i.unwrap_or(0);
-        assert_eq!(result, Imperfect::Success(42));
+        assert_eq!(result, Imperfect::True(42));
     }
 
     #[test]
     fn unwrap_or_partial_passes_through() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         let result = i.unwrap_or(0);
         assert_eq!(
             result,
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"))
         );
     }
 
     #[test]
     fn unwrap_or_failure_becomes_partial() {
         let i: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("oops".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::False("oops".into(), ConvergenceLoss::new(5, "fixed point"));
         let result = i.unwrap_or(-1);
         assert_eq!(
             result,
-            Imperfect::Partial(-1, ConvergenceLoss::new(5, "fixed point"))
+            Imperfect::Maybe(-1, ConvergenceLoss::new(5, "fixed point"))
         );
     }
 
@@ -2526,9 +2518,9 @@ mod tests {
 
     fn fetch(url: &str) -> Imperfect<String, String, ConvergenceLoss> {
         if url == "good" {
-            Imperfect::Success("data".into())
+            Imperfect::True("data".into())
         } else {
-            Imperfect::Failure(
+            Imperfect::False(
                 format!("404: {}", url),
                 ConvergenceLoss::new(2, "fixed point"),
             )
@@ -2536,20 +2528,20 @@ mod tests {
     }
 
     fn fetch_fallback(_url: &str) -> Imperfect<String, String, ConvergenceLoss> {
-        Imperfect::Partial("cached".into(), ConvergenceLoss::new(5, "fixed point"))
+        Imperfect::Maybe("cached".into(), ConvergenceLoss::new(5, "fixed point"))
     }
 
     fn process(data: String) -> Imperfect<String, String, ConvergenceLoss> {
-        Imperfect::Success(format!("processed:{}", data))
+        Imperfect::True(format!("processed:{}", data))
     }
 
     #[test]
     fn pipeline_recover_then_eh() {
         let result = fetch("bad").recover(|_| fetch_fallback("bad")).eh(process);
         // fetch fails with loss(2)
-        // recover: fallback returns Partial("cached", 5) → combined: Partial("cached", max(2,5)=5)
-        // eh(process): Success wraps, but Partial carries loss → Partial("processed:cached", 5)
-        assert!(result.is_partial());
+        // recover: fallback returns Maybe("cached", 5) → combined: Maybe("cached", max(2,5)=5)
+        // eh(process): True wraps, but Maybe carries loss → Maybe("processed:cached", 5)
+        assert!(result.is_maybe());
         assert_eq!(result.clone().ok(), Some("processed:cached".into()));
         assert_eq!(result.loss().steps_under("fixed point"), Some(5));
     }
@@ -2559,7 +2551,7 @@ mod tests {
         let result = fetch("good")
             .recover(|_| fetch_fallback("good"))
             .eh(process);
-        assert_eq!(result, Imperfect::Success("processed:data".into()));
+        assert_eq!(result, Imperfect::True("processed:data".into()));
     }
 
     // --- Located<C> as Loss ---
@@ -2612,8 +2604,8 @@ mod tests {
     #[test]
     fn located_in_imperfect() {
         let i: Imperfect<u32, &str, Located<Vec<String>>> =
-            Imperfect::Partial(42, Located::new(vec!["dim_3 dark".into()]));
-        assert!(i.is_partial());
+            Imperfect::Maybe(42, Located::new(vec!["dim_3 dark".into()]));
+        assert!(i.is_maybe());
         assert_eq!(i.loss().items(), &vec!["dim_3 dark".to_string()]);
     }
 
@@ -2783,32 +2775,29 @@ mod tests {
 
     #[test]
     fn constructor_success() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::success(42);
-        assert_eq!(i, Imperfect::Success(42));
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::r#true(42);
+        assert_eq!(i, Imperfect::True(42));
         assert!(i.is_ok());
-        assert!(!i.is_partial());
+        assert!(!i.is_maybe());
     }
 
     #[test]
     fn constructor_partial() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::maybe(42, ConvergenceLoss::new(3, "fixed point"));
         assert_eq!(
             i,
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"))
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"))
         );
-        assert!(i.is_partial());
+        assert!(i.is_maybe());
         assert_eq!(i.clone().ok(), Some(42));
         assert_eq!(i.loss().steps_under("fixed point"), Some(3));
     }
 
     #[test]
     fn constructor_failure() {
-        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::failure("gone".into());
-        assert_eq!(
-            i,
-            Imperfect::Failure("gone".into(), ConvergenceLoss::zero())
-        );
+        let i: Imperfect<u32, String, ConvergenceLoss> = Imperfect::r#false("gone".into());
+        assert_eq!(i, Imperfect::False("gone".into(), ConvergenceLoss::zero()));
         assert!(i.is_err());
         assert!(i.loss().is_zero());
     }
@@ -2816,10 +2805,10 @@ mod tests {
     #[test]
     fn constructor_failure_with_loss() {
         let i: Imperfect<u32, String, ConvergenceLoss> =
-            Imperfect::failure_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::false_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
         assert_eq!(
             i,
-            Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"))
+            Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"))
         );
         assert!(i.is_err());
         assert_eq!(i.loss().steps_under("fixed point"), Some(5));
@@ -2830,7 +2819,7 @@ mod tests {
     #[test]
     fn into_eh_imperfect_success() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
-        let imp: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
+        let imp: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
         let result = imp.into_eh(&mut ctx);
         assert_eq!(result, Ok(42));
         assert!(ctx.loss().is_none());
@@ -2840,7 +2829,7 @@ mod tests {
     fn into_eh_imperfect_partial_accumulates_loss() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
+            Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
         let result = imp.into_eh(&mut ctx);
         assert_eq!(result, Ok(42));
         assert_eq!(ctx.loss().unwrap().steps_under("fixed point"), Some(3));
@@ -2850,7 +2839,7 @@ mod tests {
     fn into_eh_imperfect_failure() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Failure("boom".into(), ConvergenceLoss::new(2, "fixed point"));
+            Imperfect::False("boom".into(), ConvergenceLoss::new(2, "fixed point"));
         let result = imp.into_eh(&mut ctx);
         assert_eq!(result, Err("boom".to_string()));
         assert_eq!(ctx.loss().unwrap().steps_under("fixed point"), Some(2));
@@ -2879,7 +2868,7 @@ mod tests {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
         // First accumulate some loss from an Imperfect
         let imp: Imperfect<i32, String, ConvergenceLoss> =
-            Imperfect::Partial(1, ConvergenceLoss::new(5, "fixed point"));
+            Imperfect::Maybe(1, ConvergenceLoss::new(5, "fixed point"));
         let _ = imp.into_eh(&mut ctx);
         // Then pass a Result through — loss should not change
         let r: Result<i32, String> = Ok(2);
@@ -2899,7 +2888,7 @@ mod tests {
     #[test]
     fn eh_into_loss_some_when_loss_accumulated() {
         let mut ctx: Eh<ConvergenceLoss> = Eh::new();
-        let _ = ctx.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(
+        let _ = ctx.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(
             1,
             ConvergenceLoss::new(7, "fixed point"),
         ));
@@ -2917,22 +2906,22 @@ mod tests {
         #[test]
         fn all_success_returns_success() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(1)?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Success(a + 1)?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::True(1)?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::True(a + 1)?;
                 b + 1
             };
-            assert_eq!(result, Imperfect::Success(3));
+            assert_eq!(result, Imperfect::True(3));
         }
 
         #[test]
         fn partial_accumulates_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(1)?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::True(1)?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Maybe(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
                 b + 1
             };
             // a=1, b=a+1=2, tail=b+1=3
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(3));
             assert_eq!(result.ok(), Some(3));
         }
@@ -2940,12 +2929,12 @@ mod tests {
         #[test]
         fn multiple_partials_combine_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(2, "fixed point"))?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(1, ConvergenceLoss::new(2, "fixed point"))?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Maybe(a + 1, ConvergenceLoss::new(5, "fixed point"))?;
                 b + 1
             };
             // a=1, b=a+1=2, tail=b+1=3
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             // ConvergenceLoss combines with max
             assert_eq!(result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(result.ok(), Some(3));
@@ -2954,11 +2943,11 @@ mod tests {
         #[test]
         fn failure_short_circuits() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                let _a = Imperfect::<i32, String, ConvergenceLoss>::False(
                     "boom".into(),
                     ConvergenceLoss::new(2, "fixed point"),
                 )?;
-                // Never reached: if it were, the result would be Success(0).
+                // Never reached: if it were, the result would be True(0).
                 0
             };
             assert!(result.is_err());
@@ -2968,8 +2957,8 @@ mod tests {
         #[test]
         fn failure_after_partial_carries_accumulated_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point"))?;
-                let _b = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(1, ConvergenceLoss::new(3, "fixed point"))?;
+                let _b = Imperfect::<i32, String, ConvergenceLoss>::False(
                     "fail".into(),
                     ConvergenceLoss::new(7, "fixed point"),
                 )?;
@@ -2983,11 +2972,11 @@ mod tests {
         #[test]
         fn mixed_imperfect_and_result() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(10, ConvergenceLoss::new(2, "fixed point"))?;
                 let b: i32 = Ok::<i32, String>(a + 5)?;
-                Imperfect::<i32, String, ConvergenceLoss>::Success(b)?
+                Imperfect::<i32, String, ConvergenceLoss>::True(b)?
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(result.ok(), Some(15));
         }
@@ -2996,7 +2985,7 @@ mod tests {
         fn result_err_short_circuits() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let _a: i32 = Err::<i32, String>("nope".into())?;
-                // Never reached: if it were, the result would be Success(0).
+                // Never reached: if it were, the result would be True(0).
                 0
             };
             assert!(result.is_err());
@@ -3006,9 +2995,9 @@ mod tests {
         #[test]
         fn single_expression_no_semicolons() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(1, "fixed point"))?
+                Imperfect::<i32, String, ConvergenceLoss>::Maybe(42, ConvergenceLoss::new(1, "fixed point"))?
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(1));
             assert_eq!(result.ok(), Some(42));
         }
@@ -3017,14 +3006,14 @@ mod tests {
         fn nested_eh_blocks() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
                 let inner: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                    let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
+                    let x = Imperfect::<i32, String, ConvergenceLoss>::Maybe(10, ConvergenceLoss::new(2, "fixed point"))?;
                     x + 1
                 };
-                // inner is Partial(11, ConvergenceLoss::new(2, "fixed point"))
+                // inner is Maybe(11, ConvergenceLoss::new(2, "fixed point"))
                 let v = inner?;
                 v + 5
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(result.ok(), Some(16));
         }
@@ -3032,12 +3021,12 @@ mod tests {
         #[test]
         fn multiple_try_on_different_lines() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1, "fixed point"))?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(3, "fixed point"))?;
-                let c = Imperfect::<i32, String, ConvergenceLoss>::Partial(3, ConvergenceLoss::new(7, "fixed point"))?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(1, ConvergenceLoss::new(1, "fixed point"))?;
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Maybe(2, ConvergenceLoss::new(3, "fixed point"))?;
+                let c = Imperfect::<i32, String, ConvergenceLoss>::Maybe(3, ConvergenceLoss::new(7, "fixed point"))?;
                 a + b + c
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             // ConvergenceLoss combines with max: max(1, 3, 7) = 7
             assert_eq!(result.loss().steps_under("fixed point"), Some(7));
             assert_eq!(result.ok(), Some(6));
@@ -3046,7 +3035,7 @@ mod tests {
         #[test]
         fn failure_on_first_try_no_prior_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let _a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                let _a = Imperfect::<i32, String, ConvergenceLoss>::False(
                     "first".into(),
                     ConvergenceLoss::new(0, "fixed point"),
                 )?;
@@ -3065,7 +3054,7 @@ mod tests {
                 let mapped: Result<Vec<i32>, String> = items
                     .into_iter()
                     .map(|x| {
-                        let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                        let v = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                             x * 2,
                             ConvergenceLoss::new(1, "fixed point"),
                         )?;
@@ -3076,7 +3065,7 @@ mod tests {
                 vals
             };
             // The closure's ? operations accumulate loss into __eh_ctx
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.ok(), Some(vec![2, 4, 6]));
         }
 
@@ -3085,7 +3074,7 @@ mod tests {
         #[test]
         fn rescue_basic_from_failure() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                let a = Imperfect::<i32, String, ConvergenceLoss>::False(
                     "boom".into(),
                     ConvergenceLoss::new(3, "fixed point"),
                 )?;
@@ -3095,7 +3084,7 @@ mod tests {
                     42
                 }
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(3));
             assert_eq!(result.ok(), Some(42));
         }
@@ -3103,11 +3092,11 @@ mod tests {
         #[test]
         fn rescue_accumulated_loss_carries() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                     1,
                     ConvergenceLoss::new(5, "fixed point"),
                 )?;
-                let _b = Imperfect::<i32, String, ConvergenceLoss>::Failure(
+                let _b = Imperfect::<i32, String, ConvergenceLoss>::False(
                     "boom".into(),
                     ConvergenceLoss::new(3, "fixed point"),
                 )?;
@@ -3117,7 +3106,7 @@ mod tests {
                     99
                 }
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             // ConvergenceLoss combines with max: max(5, 3) = 5
             assert_eq!(result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(result.ok(), Some(99));
@@ -3126,7 +3115,7 @@ mod tests {
         #[test]
         fn rescue_uses_error() {
             let result: Imperfect<String, String, ConvergenceLoss> = eh! {
-                Imperfect::<String, String, ConvergenceLoss>::Failure(
+                Imperfect::<String, String, ConvergenceLoss>::False(
                     "the error".into(),
                     ConvergenceLoss::new(0, "fixed point"),
                 )?
@@ -3135,7 +3124,7 @@ mod tests {
                     format!("rescued from: {}", e)
                 }
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(0));
             assert_eq!(result.ok(), Some("rescued from: the error".to_string()));
         }
@@ -3143,22 +3132,22 @@ mod tests {
         #[test]
         fn rescue_not_triggered_on_success() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(42)?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::True(42)?;
                 a
 
                 rescue |_e| {
                     0 // should never run
                 }
             };
-            assert_eq!(result, Imperfect::Success(42));
+            assert_eq!(result, Imperfect::True(42));
         }
 
-        // --- recover: the 7-9 move (Partial handler) ---
+        // --- recover: the 7-9 move (Maybe handler) ---
 
         #[test]
         fn recover_transforms_partial_value() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                     10,
                     ConvergenceLoss::new(3, "fixed point"),
                 )?;
@@ -3168,7 +3157,7 @@ mod tests {
                     value * 2
                 }
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             assert_eq!(result.loss().steps_under("fixed point"), Some(3)); // loss unchanged
             assert_eq!(result.ok(), Some(30)); // (10 + 5) * 2
         }
@@ -3176,11 +3165,11 @@ mod tests {
         #[test]
         fn recover_receives_accumulated_loss() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                let a = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                     1,
                     ConvergenceLoss::new(5, "fixed point"),
                 )?;
-                let b = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+                let b = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                     a + 1,
                     ConvergenceLoss::new(3, "fixed point"),
                 )?;
@@ -3190,15 +3179,15 @@ mod tests {
                     value + loss.steps_under("fixed point").unwrap_or(0) as i32
                 }
             };
-            assert!(result.is_partial());
+            assert!(result.is_maybe());
             // ConvergenceLoss combines with max: max(5, 3) = 5
             assert_eq!(result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(result.ok(), Some(2 + 5)); // value=2, steps under "fixed point" = 5
         }
 
         /// One `eh!` with a recover branch that adds 100: the tests below
-        /// run it on every arm, so the branch that must not run on Success
-        /// or Failure is the same code that runs on Partial.
+        /// run it on every arm, so the branch that must not run on True
+        /// or False is the same code that runs on Maybe.
         fn recovered(
             input: Imperfect<i32, String, ConvergenceLoss>,
         ) -> Imperfect<i32, String, ConvergenceLoss> {
@@ -3233,23 +3222,20 @@ mod tests {
         #[test]
         fn recover_runs_on_partial() {
             assert_eq!(
-                recovered(Imperfect::Partial(
-                    42,
-                    ConvergenceLoss::new(3, "fixed point")
-                )),
-                Imperfect::Partial(142, ConvergenceLoss::new(3, "fixed point"))
+                recovered(Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"))),
+                Imperfect::Maybe(142, ConvergenceLoss::new(3, "fixed point"))
             );
         }
 
         #[test]
         fn recover_not_triggered_on_success() {
-            assert_eq!(recovered(Imperfect::Success(42)), Imperfect::Success(42));
+            assert_eq!(recovered(Imperfect::True(42)), Imperfect::True(42));
         }
 
         #[test]
         fn recover_not_triggered_on_failure() {
             // When there's no rescue branch, failure propagates even with recover
-            let result = recovered(Imperfect::Failure(
+            let result = recovered(Imperfect::False(
                 "boom".into(),
                 ConvergenceLoss::new(3, "fixed point"),
             ));
@@ -3261,21 +3247,19 @@ mod tests {
 
         #[test]
         fn both_recover_handles_partial_rescue_handles_failure() {
-            // Partial path: recover runs
-            let partial_result = recovered_or_rescued(Imperfect::Partial(
-                10,
-                ConvergenceLoss::new(2, "fixed point"),
-            ));
-            assert!(partial_result.is_partial());
+            // Maybe path: recover runs
+            let partial_result =
+                recovered_or_rescued(Imperfect::Maybe(10, ConvergenceLoss::new(2, "fixed point")));
+            assert!(partial_result.is_maybe());
             assert_eq!(partial_result.loss().steps_under("fixed point"), Some(2));
             assert_eq!(partial_result.ok(), Some(110));
 
-            // Failure path: rescue runs
-            let failure_result = recovered_or_rescued(Imperfect::Failure(
+            // False path: rescue runs
+            let failure_result = recovered_or_rescued(Imperfect::False(
                 "boom".into(),
                 ConvergenceLoss::new(5, "fixed point"),
             ));
-            assert!(failure_result.is_partial());
+            assert!(failure_result.is_maybe());
             assert_eq!(failure_result.loss().steps_under("fixed point"), Some(5));
             assert_eq!(failure_result.ok(), Some(-1));
         }
@@ -3283,8 +3267,8 @@ mod tests {
         #[test]
         fn both_success_passes_through_both() {
             assert_eq!(
-                recovered_or_rescued(Imperfect::Success(42)),
-                Imperfect::Success(42)
+                recovered_or_rescued(Imperfect::True(42)),
+                Imperfect::True(42)
             );
         }
 
@@ -3293,10 +3277,10 @@ mod tests {
         #[test]
         fn neither_unchanged_behavior() {
             let result: Imperfect<i32, String, ConvergenceLoss> = eh! {
-                let a = Imperfect::<i32, String, ConvergenceLoss>::Success(1)?;
+                let a = Imperfect::<i32, String, ConvergenceLoss>::True(1)?;
                 a + 1
             };
-            assert_eq!(result, Imperfect::Success(2));
+            assert_eq!(result, Imperfect::True(2));
         }
     }
 
@@ -3308,19 +3292,19 @@ mod tests {
 
         #[test]
         fn success_serializes_as_status_success() {
-            let v: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
+            let v: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "success");
+            assert_eq!(json["status"], "true");
         }
 
         #[test]
         fn partial_serializes_with_loss() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                 42,
                 ConvergenceLoss::new(3, "fixed point"),
             );
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "partial");
+            assert_eq!(json["status"], "maybe");
             assert!(
                 json.get("loss").is_some(),
                 "loss must be present, got: {}",
@@ -3331,14 +3315,14 @@ mod tests {
         #[test]
         fn failure_serializes_with_loss() {
             let v: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+                Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"));
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "failure");
+            assert_eq!(json["status"], "false");
         }
 
         #[test]
         fn roundtrip_success() {
-            let v: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
+            let v: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(42);
             let json_str = serde_json::to_string(&v).unwrap();
             let deserialized: Imperfect<i32, String, ConvergenceLoss> =
                 serde_json::from_str(&json_str).unwrap();
@@ -3347,7 +3331,7 @@ mod tests {
 
         #[test]
         fn roundtrip_partial() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                 42,
                 ConvergenceLoss::new(3, "fixed point"),
             );
@@ -3360,7 +3344,7 @@ mod tests {
         #[test]
         fn roundtrip_failure() {
             let v: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+                Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"));
             let json_str = serde_json::to_string(&v).unwrap();
             let deserialized: Imperfect<i32, String, ConvergenceLoss> =
                 serde_json::from_str(&json_str).unwrap();
@@ -3369,14 +3353,14 @@ mod tests {
 
         #[test]
         fn partial_not_collapsed_to_success() {
-            let v = Imperfect::<i32, String, ConvergenceLoss>::Partial(
+            let v = Imperfect::<i32, String, ConvergenceLoss>::Maybe(
                 42,
                 ConvergenceLoss::new(3, "fixed point"),
             );
             let json = serde_json::to_value(&v).unwrap();
-            // Three-state semantics: Partial is NOT Success
-            assert_ne!(json["status"], "success");
-            assert_eq!(json["status"], "partial");
+            // Three-state semantics: Maybe is NOT True
+            assert_ne!(json["status"], "true");
+            assert_eq!(json["status"], "maybe");
         }
     }
 }

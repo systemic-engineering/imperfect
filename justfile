@@ -1,4 +1,4 @@
-# imperfect — success | partial | failure
+# imperfect — true | maybe | false
 
 # Run all tests
 test:

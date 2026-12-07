@@ -6,9 +6,9 @@ For the mathematically curious. Not required reading — you can use `.eh()` pro
 
 A terni-functor is a three-state composition that carries a monoidal annotation through the middle state. `Imperfect<T, E, L>` is one:
 
-- **`Success(T)`** — pure value, zero annotation
-- **`Partial(T, L)`** — value with annotation
-- **`Failure(E, L)`** — no value, but the accumulated cost of getting here is carried
+- **`True(T)`** — pure value, zero annotation
+- **`Maybe(T, L)`** — value with annotation
+- **`False(E, L)`** — no value, but the accumulated cost of getting here is carried
 
 The bind operator (`.eh()`) composes these while accumulating the annotation via the `Loss` monoid.
 
@@ -20,13 +20,13 @@ The key difference: `Result` is a coproduct (either/or). `Imperfect` has a middl
 
 ## Relation to Writer
 
-Haskell's `Writer w a` carries a monoidal log alongside a value. `Partial(T, L)` looks similar — value plus monoid. But `Writer` always carries the log. `Imperfect` has three states:
+Haskell's `Writer w a` carries a monoidal log alongside a value. `Maybe(T, L)` looks similar — value plus monoid. But `Writer` always carries the log. `Imperfect` has three states:
 
-- `Success` carries no log (it's structurally absent, not zero)
-- `Partial` carries the log
-- `Failure(E, L)` has no value, but carries the accumulated loss from before the failure
+- `True` carries no log (it's structurally absent, not zero)
+- `Maybe` carries the log
+- `False(E, L)` has no value, but carries the accumulated loss from before the failure
 
-This is not `Writer`. `Writer` is `(a, w)`. `Imperfect` is `Success a | Partial a w | Failure e w`. The failure path and the "genuinely zero loss" path both exist as distinct states, not as special values of the monoid. `Failure` carries loss to preserve the cost of computation that preceded it — `.loss()` on a `Failure` returns this carried cost, not `L::total()`.
+This is not `Writer`. `Writer` is `(a, w)`. `Imperfect` is `True a | Maybe a w | False e w`. The failure path and the "genuinely zero loss" path both exist as distinct states, not as special values of the monoid. `False` carries loss to preserve the cost of computation that preceded it — `.loss()` on a `False` returns this carried cost, not `L::total()`.
 
 ## The monad laws
 
@@ -40,16 +40,16 @@ For `.eh()` to be a genuine bind, it must satisfy three laws:
 use terni::{Imperfect, ConvergenceLoss};
 
 fn f(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(1, "fixed point"))
+    Imperfect::Maybe(x * 2, ConvergenceLoss::new(1, "fixed point"))
 }
 
-let left = Imperfect::<i32, String, ConvergenceLoss>::Success(5).eh(f);
+let left = Imperfect::<i32, String, ConvergenceLoss>::True(5).eh(f);
 let right = f(5);
 
 assert_eq!(left, right);
 ```
 
-`Success` is `return`. Binding `Success(a)` through `f` gives exactly `f(a)`.
+`True` is `return`. Binding `True(a)` through `f` gives exactly `f(a)`.
 
 ### Right identity
 
@@ -58,14 +58,14 @@ assert_eq!(left, right);
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(5, ConvergenceLoss::new(3, "fixed point"));
+let m = Imperfect::<i32, String, ConvergenceLoss>::Maybe(5, ConvergenceLoss::new(3, "fixed point"));
 
-let result = m.clone().eh(|x| Imperfect::Success(x));
+let result = m.clone().eh(|x| Imperfect::True(x));
 
 assert_eq!(result, m);
 ```
 
-Binding through `Success` (return) preserves the original value and loss.
+Binding through `True` (return) preserves the original value and loss.
 
 ### Associativity
 
@@ -75,14 +75,14 @@ Binding through `Success` (return) preserves the original value and loss.
 use terni::{Imperfect, ConvergenceLoss};
 
 fn f(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x + 1, ConvergenceLoss::new(2, "fixed point"))
+    Imperfect::Maybe(x + 1, ConvergenceLoss::new(2, "fixed point"))
 }
 
 fn g(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(3, "fixed point"))
+    Imperfect::Maybe(x * 2, ConvergenceLoss::new(3, "fixed point"))
 }
 
-let m = Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(1, "fixed point"));
+let m = Imperfect::<i32, String, ConvergenceLoss>::Maybe(1, ConvergenceLoss::new(1, "fixed point"));
 
 let left = m.clone().eh(f).eh(g);
 let right = m.eh(|x| f(x).eh(g));
@@ -96,9 +96,9 @@ The order of binding doesn't matter. Loss accumulation is associative because `L
 
 The monad laws hold because:
 
-1. `Success` acts as a genuine unit — no loss to combine, value passes through.
-2. `Failure(E, L)` acts as a zero — short-circuits, `f` never called, carried loss preserved.
-3. `Partial`'s loss accumulation delegates to `Loss::combine`, which is required to be associative.
+1. `True` acts as a genuine unit — no loss to combine, value passes through.
+2. `False(E, L)` acts as a zero — short-circuits, `f` never called, carried loss preserved.
+3. `Maybe`'s loss accumulation delegates to `Loss::combine`, which is required to be associative.
 
 The `Loss` monoid does the heavy lifting. Any associative `combine` with an identity `zero` gives you a lawful bind for free. The three-state structure just adds the failure short-circuit that `Writer` lacks.
 

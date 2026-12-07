@@ -25,7 +25,7 @@ impl VisitMut for EhRewriter {
 }
 
 /// The recover branch: `recover |value, loss| { body }`.
-/// Handles Partial results — the 7-9 move.
+/// Handles Maybe results — the 7-9 move.
 struct RecoverBranch {
     value_ident: Ident,
     loss_ident: Ident,
@@ -33,7 +33,7 @@ struct RecoverBranch {
 }
 
 /// The rescue branch: `rescue |error| { body }`.
-/// Handles Failure — the 6- move.
+/// Handles False — the 6- move.
 struct RescueBranch {
     error_ident: Ident,
     body: Block,
@@ -213,8 +213,8 @@ fn parse_stmts_from_stream(stream: TokenStream2) -> syn::Result<Vec<Stmt>> {
 ///
 /// fn process(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 ///     eh! {
-///         let a = Imperfect::<i32, String, ConvergenceLoss>::Success(input)?;
-///         let b = Imperfect::Partial(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
+///         let a = Imperfect::<i32, String, ConvergenceLoss>::True(input)?;
+///         let b = Imperfect::Maybe(a + 1, ConvergenceLoss::new(3, "fixed point"))?;
 ///         b + 1
 ///     }
 /// }
@@ -260,9 +260,9 @@ fn parse_stmts_from_stream(stream: TokenStream2) -> syn::Result<Vec<Stmt>> {
 /// }
 /// ```
 ///
-/// If the try body hits `Failure` (via `?`), the rescue closure runs with
+/// If the try body hits `False` (via `?`), the rescue closure runs with
 /// the error. The accumulated loss carries into the rescue. The result is
-/// always `Partial` — the failure happened. If no failure occurs, the rescue
+/// always `Maybe` — the failure happened. If no failure occurs, the rescue
 /// branch is never executed.
 ///
 /// # Full PbtA Block
@@ -324,7 +324,7 @@ pub fn eh(input: TokenStream) -> TokenStream {
         (stmts, tail)
     };
 
-    // Build the Ok branch: handles Success and Partial from finish()
+    // Build the Ok branch: handles True and Maybe from finish()
     let ok_branch = match &eh_input.recover {
         None => {
             // No recover: finish() result passes through
@@ -336,18 +336,18 @@ pub fn eh(input: TokenStream) -> TokenStream {
             let value_ident = &recover.value_ident;
             let loss_ident = &recover.loss_ident;
             let recover_stmts = &recover.body.stmts;
-            // With recover: check accumulated loss, apply recover closure if Partial
+            // With recover: check accumulated loss, apply recover closure if Maybe
             quote! {
                 ::core::result::Result::Ok(__eh_val) => {
                     match __eh_ctx.into_loss() {
                         ::core::option::Option::None => {
-                            ::terni::Imperfect::Success(__eh_val)
+                            ::terni::Imperfect::True(__eh_val)
                         },
                         ::core::option::Option::Some(__eh_l) => {
                             let #value_ident = __eh_val;
                             let #loss_ident = __eh_l.clone();
                             let __eh_recovered = { #(#recover_stmts)* };
-                            ::terni::Imperfect::Partial(__eh_recovered, __eh_l)
+                            ::terni::Imperfect::Maybe(__eh_recovered, __eh_l)
                         },
                     }
                 },
@@ -355,13 +355,13 @@ pub fn eh(input: TokenStream) -> TokenStream {
         }
     };
 
-    // Build the Err branch: handles Failure
+    // Build the Err branch: handles False
     let err_branch = match &eh_input.rescue {
         None => {
             // No rescue: failure path unchanged
             quote! {
                 ::core::result::Result::Err(__eh_err) => {
-                    ::terni::Imperfect::failure_with_loss(
+                    ::terni::Imperfect::false_with_loss(
                         __eh_err,
                         __eh_ctx.into_loss().unwrap_or_else(::terni::Loss::zero),
                     )
@@ -374,7 +374,7 @@ pub fn eh(input: TokenStream) -> TokenStream {
             quote! {
                 ::core::result::Result::Err(__eh_err) => {
                     let __eh_loss = __eh_ctx.into_loss().unwrap_or_else(::terni::Loss::zero);
-                    ::terni::Imperfect::failure_with_loss(__eh_err, __eh_loss)
+                    ::terni::Imperfect::false_with_loss(__eh_err, __eh_loss)
                         .unwrap_or_else(|#error_ident| {
                             #(#rescue_stmts)*
                         })

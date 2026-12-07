@@ -4,16 +4,16 @@ Which outcome is visible when several results are collected. The order is a para
 
 ## Why the bind can't do it
 
-`.eh()` and `eh!` are sequential and short-circuit. After a `Failure`, nothing later runs:
+`.eh()` and `eh!` are sequential and short-circuit. After a `False`, nothing later runs:
 
 ```rust
 use terni::{Imperfect, Located};
 
-let dark: Imperfect<i32, &str, Located<Vec<&str>>> = Imperfect::Failure("dark", Located::new(vec!["dark"]));
-let result = dark.eh(|_| Imperfect::Partial(7, Located::new(vec!["twist"])));
+let dark: Imperfect<i32, &str, Located<Vec<&str>>> = Imperfect::False("dark", Located::new(vec!["dark"]));
+let result = dark.eh(|_| Imperfect::Maybe(7, Located::new(vec!["twist"])));
 
-// The later Partial was never seen. Its twist is gone.
-assert_eq!(result, Imperfect::Failure("dark", Located::new(vec!["dark"])));
+// The later Maybe was never seen. Its twist is gone.
+assert_eq!(result, Imperfect::False("dark", Located::new(vec!["dark"])));
 ```
 
 That is right for a bind, because there is no value to feed the next step. It is wrong when the results already exist and the question is *which one to show*. If a later part carries something the caller knows about (a known twist), the bind hides it behind the first darkness. `tests/swallowing.rs` pins this behaviour down. `eh!` has not changed.
@@ -38,12 +38,12 @@ pub fn join_with<T, E, L: Loss, P: Precedence<E, L> + ?Sized>(
 
 | Parts | Result |
 |---|---|
-| all `Success` (or none) | `Success(values)` |
-| no `Failure`, at least one `Partial` | `Partial(values, loss)`, sticky even with zero loss |
-| a `Failure`, and no `Partial` the order marks as a known twist | `Failure(first error, loss)`. The order is not asked. |
-| a `Failure` and a known twist | the first `Failure` the order ranks `Outranks::Darkness` shows as `Failure(error, loss)`. If the twist outranks every darkness, the result is `Partial(values, loss)`. |
+| all `True` (or none) | `True(values)` |
+| no `False`, at least one `Maybe` | `Maybe(values, loss)`, sticky even with zero loss |
+| a `False`, and no `Maybe` the order marks as a known twist | `False(first error, loss)`. The order is not asked. |
+| a `False` and a known twist | the first `False` the order ranks `Outranks::Darkness` shows as `False(error, loss)`. If the twist outranks every darkness, the result is `Maybe(values, loss)`. |
 
-`values` are the values of the `Success` and `Partial` parts, in part order. `loss` is always the `Loss::combine` of every part's loss, in part order.
+`values` are the values of the `True` and `Maybe` parts, in part order. `loss` is always the `Loss::combine` of every part's loss, in part order.
 
 ## Two signed orders, two answers
 
@@ -65,26 +65,26 @@ impl Precedence<&'static str, Marks> for DarknessFirst {
 }
 
 let parts = || -> Vec<Imperfect<i32, &'static str, Marks>> {
-    vec![Imperfect::Failure("dark", Located::new(vec!["dark"])), Imperfect::Partial(7, Located::new(vec!["twist"]))]
+    vec![Imperfect::False("dark", Located::new(vec!["dark"])), Imperfect::Maybe(7, Located::new(vec!["twist"]))]
 };
 
-assert_eq!(join_with(&TwistFirst, parts()), Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
-assert_eq!(join_with(&DarknessFirst, parts()), Imperfect::Failure("dark", Located::new(vec!["dark", "twist"])));
+assert_eq!(join_with(&TwistFirst, parts()), Imperfect::Maybe(vec![7], Located::new(vec!["dark", "twist"])));
+assert_eq!(join_with(&DarknessFirst, parts()), Imperfect::False("dark", Located::new(vec!["dark", "twist"])));
 ```
 
 The two results show different things and keep the same loss.
 
 ## Laws
 
-1. **Precedence decides visibility, never what's kept.** Under any order, the combined loss is the `combine` of every part's loss, in part order. A `Success` contributes nothing.
-2. **`Success` only if every part is a `Success`.** Joining never turns a `Partial` or a `Failure` into a `Success`.
+1. **Precedence decides visibility, never what's kept.** Under any order, the combined loss is the `combine` of every part's loss, in part order. A `True` contributes nothing.
+2. **`True` only if every part is a `True`.** Joining never turns a `Maybe` or a `False` into a `True`.
 3. **A join of one part is that part**, with its value in a one-element `Vec`.
 4. **Splitting a join keeps the loss.** `join(a ++ b).loss() == join(a).loss().combine(join(b).loss())`, because `combine` is associative.
 5. **No default.** terni ships no `Precedence` implementation, no `Default` for `Outranks`, and no blanket impl. Collecting without a signed order does not compile. Two `compile_fail` doctests in `src/precedence.rs` prove it, with a control next to them.
 
 ## What is not kept
 
-Payloads that aren't visible aren't loss. Under a visible `Failure`, the parts' values are dropped, the same as after `.eh()`. Under a visible twist, the errors are dropped. Each part's *loss* is always kept. If an error must survive under a twist, carry it in the loss (for example, record the darkness in `L` when the `Failure` is built).
+Payloads that aren't visible aren't loss. Under a visible `False`, the parts' values are dropped, the same as after `.eh()`. Under a visible twist, the errors are dropped. Each part's *loss* is always kept. If an error must survive under a twist, carry it in the loss (for example, record the darkness in `L` when the `False` is built).
 
 ## Where the order lives
 

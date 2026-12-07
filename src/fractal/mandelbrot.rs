@@ -29,9 +29,9 @@
 //!   arithmetic outgrew `i128` ([`Stop::Precision`]; denominators square at
 //!   every step). A float or grain-level cycle is never `In` here: nothing
 //!   in this module compares rounded values.
-//! - **`Failure`:** non-finite input (NaN, infinity), refused by [`of_f64`].
+//! - **`False`:** non-finite input (NaN, infinity), refused by [`of_f64`].
 //!
-//! The boundary of `M` is not "where `Partial` never resolves": `c = -2`
+//! The boundary of `M` is not "where `Maybe` never resolves": `c = -2`
 //! and `c = ¼` lie on it and resolve `In` exactly. What never resolves is
 //! the `c` for which no finite certificate exists in the certificate
 //! language used.
@@ -440,9 +440,9 @@ fn real_interval(c: Complex) -> Option<InWitness> {
 
 /// Membership of `re + i·im`, mapped into [`Imperfect`]:
 ///
-/// - `In`, `Out` → `Success`;
-/// - `Undecided` → `Partial`, loss = steps taken, under [`CRITERION`];
-/// - non-finite input → `Failure(Refused)`.
+/// - `In`, `Out` → `True`;
+/// - `Undecided` → `Maybe`, loss = steps taken, under [`CRITERION`];
+/// - non-finite input → `False(Refused)`.
 ///
 /// A finite input too large or too small for exact `i128` arithmetic is
 /// `Undecided` with [`Stop::Precision`] after 0 steps: it is not nonsense.
@@ -452,7 +452,7 @@ pub fn of_f64(
     budget: usize,
 ) -> Imperfect<Membership<InWitness, Escape, Open>, Refused, ConvergenceLoss> {
     if !re.is_finite() || !im.is_finite() {
-        return Imperfect::Failure(
+        return Imperfect::False(
             Refused {
                 re_bits: re.to_bits(),
                 im_bits: im.to_bits(),

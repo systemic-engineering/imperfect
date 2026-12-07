@@ -2,9 +2,9 @@
 
 The block that tries extra hard. Roll+Loss.
 
-**10+** Success — zero loss, clean hit.
-**7-9** Partial — you get the value, but something was lost. The loss is measured.
-**6-** Failure — the MC makes a move. The cost carries.
+**10+** True — zero loss, clean hit.
+**7-9** Maybe — you get the value, but something was lost. The loss is measured.
+**6-** False — the MC makes a move. The cost carries.
 
 The design descends from PbtA (Powered by the Apocalypse). The 7-9 result — success with complications — is the design innovation that PbtA contributed to game design. `eh!` encodes that structure in a proc macro.
 
@@ -32,9 +32,9 @@ Every `expr?` inside `eh!` routes through the `IntoEh` trait:
 - **`Result` values**: passed through unchanged, no loss.
 
 The final expression is wrapped with accumulated loss:
-- All success, no loss: returns `Success(value)`
-- Any loss accumulated: returns `Partial(value, accumulated_loss)`
-- Any `?` hits `Failure` or `Err`: returns `Failure(error, accumulated_loss)`
+- All success, no loss: returns `True(value)`
+- Any loss accumulated: returns `Maybe(value, accumulated_loss)`
+- Any `?` hits `False` or `Err`: returns `False(error, accumulated_loss)`
 
 ## Mixing `Imperfect` and `Result`
 
@@ -45,7 +45,7 @@ use terni::{eh, Imperfect, ConvergenceLoss};
 
 fn mixed() -> Imperfect<String, String, ConvergenceLoss> {
     eh! {
-        let data = Imperfect::<Vec<u8>, String, ConvergenceLoss>::Success(vec![72, 105])?;
+        let data = Imperfect::<Vec<u8>, String, ConvergenceLoss>::True(vec![72, 105])?;
         let text: String = Ok::<String, String>(String::from_utf8_lossy(&data).into())?;
         text
     }
@@ -64,7 +64,7 @@ use terni::{eh, Imperfect, ConvergenceLoss};
 fn outer() -> Imperfect<i32, String, ConvergenceLoss> {
     eh! {
         let inner: Imperfect<i32, String, ConvergenceLoss> = eh! {
-            let x = Imperfect::<i32, String, ConvergenceLoss>::Partial(10, ConvergenceLoss::new(2, "fixed point"))?;
+            let x = Imperfect::<i32, String, ConvergenceLoss>::Maybe(10, ConvergenceLoss::new(2, "fixed point"))?;
             x + 1
         };
         let v = inner?;
@@ -73,11 +73,11 @@ fn outer() -> Imperfect<i32, String, ConvergenceLoss> {
 }
 ```
 
-The inner block produces `Partial(11, ConvergenceLoss(2))`. The outer block's `?` extracts the value and accumulates the inner loss.
+The inner block produces `Maybe(11, ConvergenceLoss(2))`. The outer block's `?` extracts the value and accumulates the inner loss.
 
 ## Recovery
 
-Add a `recover` branch to handle partial results. If the body completes with accumulated loss (Partial), the recovery closure runs with the value and loss. The closure transforms the value; the loss stays unchanged. Success passes through untouched.
+Add a `recover` branch to handle partial results. If the body completes with accumulated loss (Maybe), the recovery closure runs with the value and loss. The closure transforms the value; the loss stays unchanged. True passes through untouched.
 
 ```rust
 use terni::{eh, Imperfect, ConvergenceLoss};
@@ -99,11 +99,11 @@ fn adjusted(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 
 The `recover` closure receives `(value, loss)` — the value from the body and the accumulated loss. It returns a new value. The loss itself is fact, not something you edit.
 
-If no loss accumulated (Success), the `recover` branch is never executed.
+If no loss accumulated (True), the `recover` branch is never executed.
 
 ## Rescue
 
-Add a `rescue` branch to handle failures. If any `?` in the body hits `Failure`, the rescue closure runs with the error. The accumulated loss from the try body carries into the rescue. The result is always `Partial` — the failure happened.
+Add a `rescue` branch to handle failures. If any `?` in the body hits `False`, the rescue closure runs with the error. The accumulated loss from the try body carries into the rescue. The result is always `Maybe` — the failure happened.
 
 ```rust
 use terni::{eh, Imperfect, ConvergenceLoss};
@@ -123,7 +123,7 @@ fn resilient(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 }
 ```
 
-Without `rescue`, a `Failure` propagates as `Failure(error, accumulated_loss)`. With `rescue`, it becomes `Partial(rescued_value, accumulated_loss)`.
+Without `rescue`, a `False` propagates as `False(error, accumulated_loss)`. With `rescue`, it becomes `Maybe(rescued_value, accumulated_loss)`.
 
 The rescue closure receives the error value. Use it or ignore it:
 
@@ -180,14 +180,14 @@ The `eh!` proc macro rewrites the block:
 3. Rewrites every `expr?` to `IntoEh::into_eh(expr, &mut __eh_ctx)?`
 4. Wraps the final expression in `Ok(...)`
 5. Matches the closure result: `Ok` checks accumulated loss, `Err` calls `failure_with_loss()`
-6. With `recover`: `Ok` with loss runs the recover closure with `(value, loss)`, returns `Partial(new_value, loss)`
-7. With `rescue`: `Err` builds a `Failure`, then calls `unwrap_or_else()` with the rescue closure — always producing `Partial`
+6. With `recover`: `Ok` with loss runs the recover closure with `(value, loss)`, returns `Maybe(new_value, loss)`
+7. With `rescue`: `Err` builds a `False`, then calls `unwrap_or_else()` with the rescue closure — always producing `Maybe`
 
 ## Limitations
 
 **`return` returns from the block, not the enclosing function.** The macro wraps your code in a closure. `return` exits that closure, not your function. Use `?` for early exit from `eh!` blocks.
 
-**A `Failure` hides everything after it.** `?` short-circuits, so a later `Partial` is never seen, even one whose loss carries something you need to show (a known twist). That is the bind working as intended. When the results already exist and you need to decide which one is visible, collect them with [`join_with`](precedence.md) under a signed `Precedence` instead.
+**A `False` hides everything after it.** `?` short-circuits, so a later `Maybe` is never seen, even one whose loss carries something you need to show (a known twist). That is the bind working as intended. When the results already exist and you need to decide which one is visible, collect them with [`join_with`](precedence.md) under a signed `Precedence` instead.
 
 **No `async` support.** The closure wrapper doesn't interact well with `.await`. This needs design work and will come in a future release.
 

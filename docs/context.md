@@ -6,7 +6,7 @@ The `Eh` struct is a composition context that accumulates loss across a sequence
 
 The `.eh()` pipeline is clean when every step returns `Imperfect`. But sometimes you need to interleave `Imperfect` and `Result` operations in the same function, or you need early return on failure. `Eh` bridges the two worlds.
 
-**Note:** `Imperfect` does not implement the `Try` trait (it's nightly-only), so you can't use `?` directly in functions returning `Imperfect`. Use `match` on the `Result` from `eh.eh()` and return `Imperfect::Failure` on `Err`.
+**Note:** `Imperfect` does not implement the `Try` trait (it's nightly-only), so you can't use `?` directly in functions returning `Imperfect`. Use `match` on the `Result` from `eh.eh()` and return `Imperfect::False` on `Err`.
 
 ## Basic usage
 
@@ -16,23 +16,23 @@ use terni::{Imperfect, Eh, ConvergenceLoss};
 fn process() -> Imperfect<i32, String, ConvergenceLoss> {
     let mut eh = Eh::new();
 
-    let a = match eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Success(10)) {
+    let a = match eh.eh(Imperfect::<i32, String, ConvergenceLoss>::True(10)) {
         Ok(v) => v,
-        Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e, ConvergenceLoss::zero()),
     };
 
-    let b = match eh.eh(Imperfect::<_, String, _>::Partial(a + 5, ConvergenceLoss::new(3, "fixed point"))) {
+    let b = match eh.eh(Imperfect::<_, String, _>::Maybe(a + 5, ConvergenceLoss::new(3, "fixed point"))) {
         Ok(v) => v,
-        Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e, ConvergenceLoss::zero()),
     };
 
-    // If any step was Failure, we already returned.
-    // If any step was Partial, loss is accumulated in eh.
+    // If any step was False, we already returned.
+    // If any step was Maybe, loss is accumulated in eh.
     eh.finish(b)
 }
 
 # let result = process();
-# assert!(result.is_partial());
+# assert!(result.is_maybe());
 ```
 
 ## API
@@ -50,9 +50,9 @@ assert!(eh.loss().is_none());
 
 ### `.eh(imp) -> Result<T, E>`
 
-Extracts the value from an `Imperfect`, accumulating any loss. Returns `Ok(T)` for Success and Partial, `Err(E)` for Failure.
+Extracts the value from an `Imperfect`, accumulating any loss. Returns `Ok(T)` for True and Maybe, `Err(E)` for False.
 
-This is where loss gets absorbed into the context. Success adds nothing. Partial adds its loss (via `combine` if loss already exists). Failure accumulates its carried loss into the context, then returns `Err`. Since `Failure(E, L)` carries accumulated loss, that loss is combined into the context before the error is returned.
+This is where loss gets absorbed into the context. True adds nothing. Maybe adds its loss (via `combine` if loss already exists). False accumulates its carried loss into the context, then returns `Err`. Since `False(E, L)` carries accumulated loss, that loss is combined into the context before the error is returned.
 
 ### `.imp()` and `.tri()`
 
@@ -60,7 +60,7 @@ Aliases for `.eh()`, same as on `Imperfect` itself.
 
 ### `.loss() -> Option<&L>`
 
-Inspect accumulated loss without consuming the context. Returns `None` if no loss has accumulated (all steps were Success).
+Inspect accumulated loss without consuming the context. Returns `None` if no loss has accumulated (all steps were True).
 
 ```rust
 use terni::{Imperfect, Eh, ConvergenceLoss};
@@ -68,16 +68,16 @@ use terni::{Imperfect, Eh, ConvergenceLoss};
 let mut eh: Eh<ConvergenceLoss> = Eh::new();
 assert!(eh.loss().is_none());
 
-let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(1, ConvergenceLoss::new(3, "fixed point")));
+let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(1, ConvergenceLoss::new(3, "fixed point")));
 assert_eq!(eh.loss().unwrap().steps_under("fixed point"), Some(3));
 
-let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Partial(2, ConvergenceLoss::new(7, "fixed point")));
+let _ = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Maybe(2, ConvergenceLoss::new(7, "fixed point")));
 assert_eq!(eh.loss().unwrap().steps_under("fixed point"), Some(7));  // readings 3 and 7; the furthest is 7
 ```
 
 ### `.finish(value) -> Imperfect<T, E, L>`
 
-Wraps the final value with accumulated loss. If no loss accumulated, returns `Success`. If any did, returns `Partial`.
+Wraps the final value with accumulated loss. If no loss accumulated, returns `True`. If any did, returns `Maybe`.
 
 This is the exit point. It converts back from `Result`-land to `Imperfect`.
 
@@ -99,25 +99,25 @@ fn parse_and_validate(input: &str) -> Imperfect<i32, String, ConvergenceLoss> {
     // Result operation — parse the input
     let raw: i32 = match input.parse::<i32>() {
         Ok(n) => n,
-        Err(e) => return Imperfect::Failure(e.to_string(), ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e.to_string(), ConvergenceLoss::zero()),
     };
 
     // Imperfect operation — validate range
     let validated = match eh.eh(if raw > 100 {
-        Imperfect::Partial(100, ConvergenceLoss::new(1, "fixed point"))  // clamped
+        Imperfect::Maybe(100, ConvergenceLoss::new(1, "fixed point"))  // clamped
     } else if raw < 0 {
-        Imperfect::<_, String, _>::Failure("negative".into(), ConvergenceLoss::zero())
+        Imperfect::<_, String, _>::False("negative".into(), ConvergenceLoss::zero())
     } else {
-        Imperfect::Success(raw)
+        Imperfect::True(raw)
     }) {
         Ok(v) => v,
-        Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e, ConvergenceLoss::zero()),
     };
 
     // Another Result operation
     let doubled = match validated.checked_mul(2) {
         Some(v) => v,
-        None => return Imperfect::Failure("overflow".to_string(), ConvergenceLoss::zero()),
+        None => return Imperfect::False("overflow".to_string(), ConvergenceLoss::zero()),
     };
 
     eh.finish(doubled)
@@ -139,19 +139,19 @@ struct VerifiedPayment { amount: u64, currency: String, risk_score: f64 }
 
 fn verify_amount(p: &Payment) -> Imperfect<u64, String, ConvergenceLoss> {
     if p.amount == 0 {
-        Imperfect::Failure("zero amount".into(), ConvergenceLoss::zero())
+        Imperfect::False("zero amount".into(), ConvergenceLoss::zero())
     } else if p.amount > 10_000 {
-        Imperfect::Partial(p.amount, ConvergenceLoss::new(2, "fixed point"))  // needs review
+        Imperfect::Maybe(p.amount, ConvergenceLoss::new(2, "fixed point"))  // needs review
     } else {
-        Imperfect::Success(p.amount)
+        Imperfect::True(p.amount)
     }
 }
 
 fn verify_currency(c: &str) -> Imperfect<String, String, ConvergenceLoss> {
     match c {
-        "USD" | "EUR" => Imperfect::Success(c.to_string()),
-        "GBP" => Imperfect::Partial(c.to_string(), ConvergenceLoss::new(1, "fixed point")),  // supported but slower
-        _ => Imperfect::Failure(format!("unsupported currency: {}", c), ConvergenceLoss::zero()),
+        "USD" | "EUR" => Imperfect::True(c.to_string()),
+        "GBP" => Imperfect::Maybe(c.to_string(), ConvergenceLoss::new(1, "fixed point")),  // supported but slower
+        _ => Imperfect::False(format!("unsupported currency: {}", c), ConvergenceLoss::zero()),
     }
 }
 
@@ -160,11 +160,11 @@ fn verify_payment(p: Payment) -> Imperfect<VerifiedPayment, String, ConvergenceL
 
     let amount = match eh.eh(verify_amount(&p)) {
         Ok(v) => v,
-        Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e, ConvergenceLoss::zero()),
     };
     let currency = match eh.eh(verify_currency(&p.currency)) {
         Ok(v) => v,
-        Err(e) => return Imperfect::Failure(e, ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e, ConvergenceLoss::zero()),
     };
 
     let risk_score = match eh.loss() {
@@ -177,11 +177,11 @@ fn verify_payment(p: Payment) -> Imperfect<VerifiedPayment, String, ConvergenceL
 
 # let p = Payment { amount: 15_000, currency: "GBP".into() };
 # let result = verify_payment(p);
-# assert!(result.is_partial());
+# assert!(result.is_maybe());
 # assert_eq!(result.loss().steps_under("fixed point"), Some(2));  // readings 2 and 1; the furthest is 2
 ```
 
-The loss tells downstream consumers how much confidence to place in this result. Zero loss = fully verified. Nonzero = verified with caveats. Failure = rejected.
+The loss tells downstream consumers how much confidence to place in this result. Zero loss = fully verified. Nonzero = verified with caveats. False = rejected.
 
 ## Recovery after early return
 
@@ -192,19 +192,19 @@ use terni::{Imperfect, ConvergenceLoss};
 
 fn fragile_step(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
     if x > 10 {
-        Imperfect::Failure("too big".into(), ConvergenceLoss::new(2, "fixed point"))
+        Imperfect::False("too big".into(), ConvergenceLoss::new(2, "fixed point"))
     } else {
-        Imperfect::Success(x)
+        Imperfect::True(x)
     }
 }
 
 // The pipeline fails, but we recover with a default
-let result = Imperfect::<i32, String, ConvergenceLoss>::Success(20)
+let result = Imperfect::<i32, String, ConvergenceLoss>::True(20)
     .eh(fragile_step)
-    .recover(|_e| Imperfect::Success(10));
+    .recover(|_e| Imperfect::True(10));
 
-// Recovery from Failure always produces Partial — the failure was real
-assert!(result.is_partial());
+// Recovery from False always produces Maybe — the failure was real
+assert!(result.is_maybe());
 assert_eq!(result.ok(), Some(10));
 assert_eq!(result.loss().steps_under("fixed point"), Some(2));  // the cost of getting here survives
 ```
@@ -218,12 +218,12 @@ From [`core/src/beam.rs`](https://github.com/systemic-engineering/prism/blob/mai
 ```rust
 fn tick<T, NE>(self, next: Imperfect<T, NE, L>) -> PureBeam<Out, T, NE, L> {
     match self.imperfect {
-        Imperfect::Failure(_, _) => panic!("tick on Err beam — check is_ok() first"),
-        Imperfect::Success(old_out) => PureBeam {
+        Imperfect::False(_, _) => panic!("tick on Err beam — check is_ok() first"),
+        Imperfect::True(old_out) => PureBeam {
             input: old_out,
             imperfect: next,
         },
-        Imperfect::Partial(old_out, loss) => PureBeam {
+        Imperfect::Maybe(old_out, loss) => PureBeam {
             input: old_out,
             imperfect: propagate(loss, next),
         },

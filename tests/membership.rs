@@ -192,7 +192,7 @@ fn a_small_budget_on_a_slow_point_is_undecided() {
     let got = of_f64(1.0, 0.0, 2);
     assert_eq!(
         got,
-        Imperfect::Partial(
+        Imperfect::Maybe(
             Membership::Undecided(Open {
                 iterations: 2,
                 last: int(2),
@@ -318,15 +318,15 @@ fn a_non_real_point_without_a_certificate_is_undecided() {
 fn decided_arms_map_to_success() {
     assert!(matches!(
         of_f64(0.0, 0.0, BUDGET),
-        Imperfect::Success(Membership::In(_))
+        Imperfect::True(Membership::In(_))
     ));
     assert!(matches!(
         of_f64(1.0, 0.0, BUDGET),
-        Imperfect::Success(Membership::Out(_))
+        Imperfect::True(Membership::Out(_))
     ));
     assert!(matches!(
         of_f64(0.25, 0.0, BUDGET),
-        Imperfect::Success(Membership::In(InWitness::Cardioid))
+        Imperfect::True(Membership::In(InWitness::Cardioid))
     ));
 }
 
@@ -339,11 +339,11 @@ fn nonsense_input_maps_to_failure() {
         (0.0, f64::NEG_INFINITY),
     ] {
         match of_f64(x, y, BUDGET) {
-            Imperfect::Failure(refused, loss) => {
+            Imperfect::False(refused, loss) => {
                 assert_eq!(refused.input_bits(), (x.to_bits(), y.to_bits()));
                 assert!(loss.is_zero());
             }
-            other => panic!("expected Failure, got {other:?}"),
+            other => panic!("expected False, got {other:?}"),
         }
     }
 }
@@ -352,7 +352,7 @@ fn nonsense_input_maps_to_failure() {
 fn finite_but_unrepresentable_input_is_undecided_not_failure() {
     assert!(matches!(
         of_f64(1e300, 0.0, BUDGET),
-        Imperfect::Partial(
+        Imperfect::Maybe(
             Membership::Undecided(Open {
                 iterations: 0,
                 stop: Stop::Precision,
@@ -374,7 +374,7 @@ fn out_sits_among_the_values_never_among_the_darknesses() {
         .values()
         .iter()
         .filter_map(|v| match v {
-            Imperfect::Success(m @ Membership::Out(_)) => Some(m),
+            Imperfect::True(m @ Membership::Out(_)) => Some(m),
             _ => None,
         })
         .collect();
@@ -393,12 +393,12 @@ fn the_membership_map_is_generic_and_deliberate() {
     let undecided: Membership<&str, &str, usize> = Membership::Undecided(3);
     assert_eq!(
         undecided.into_imperfect::<(), Steps>(|steps| Readings::one(*steps, "steps")),
-        Imperfect::Partial(Membership::Undecided(3), Readings::one(3, "steps"))
+        Imperfect::Maybe(Membership::Undecided(3), Readings::one(3, "steps"))
     );
     let proved_out: Membership<&str, &str, usize> = Membership::Out("escaped");
     assert_eq!(
         proved_out.into_imperfect::<(), Steps>(|_| unreachable!("decided arms are not measured")),
-        Imperfect::Success(Membership::Out("escaped"))
+        Imperfect::True(Membership::Out("escaped"))
     );
     let proved_in: Membership<&str, &str, usize> = Membership::In("cycle");
     assert!(proved_in.is_decided());

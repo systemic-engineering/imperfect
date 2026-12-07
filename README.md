@@ -17,19 +17,19 @@ The type. Three states instead of two.
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let perfect: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Success(42);
-let lossy = Imperfect::Partial(42, ConvergenceLoss::new(3, "fixed point"));
-let failed: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(0, "fixed point"));
-let costly_failure: Imperfect<u32, String, ConvergenceLoss> = Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+let perfect: Imperfect<u32, String, ConvergenceLoss> = Imperfect::True(42);
+let lossy = Imperfect::Maybe(42, ConvergenceLoss::new(3, "fixed point"));
+let failed: Imperfect<u32, String, ConvergenceLoss> = Imperfect::False("gone".into(), ConvergenceLoss::new(0, "fixed point"));
+let costly_failure: Imperfect<u32, String, ConvergenceLoss> = Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 
 assert!(perfect.is_ok());
-assert!(lossy.is_partial());
+assert!(lossy.is_maybe());
 assert!(failed.is_err());
-// Failure carries accumulated loss — the cost of getting here:
+// False carries accumulated loss — the cost of getting here:
 assert_eq!(costly_failure.loss().steps_under("fixed point"), Some(5));
 ```
 
-`Failure(E, L)` carries the accumulated loss from before the failure. The loss tells you what it cost to arrive here. If you need to distinguish "failed immediately" from "failed after expensive work," the carried loss is that information.
+`False(E, L)` carries the accumulated loss from before the failure. The loss tells you what it cost to arrive here. If you need to distinguish "failed immediately" from "failed after expensive work," the carried loss is that information.
 
 [`Loss`](https://docs.rs/terni/latest/terni/trait.Loss.html) measures what didn't survive. It's a monoid: `zero()` identity, `combine` associative, `total()` absorbing, and `total()` is never `is_zero()`.
 
@@ -44,10 +44,10 @@ No number without its ruler: a loss never carries a bare number. Losses are join
 
 | Result           | terni                       |                |
 |------------------|-----------------------------|----------------|
-| `Ok(v)`          | `Imperfect::Success(v)`     | same           |
-| `Err(e)`         | `Imperfect::Failure(e, l)`  | same           |
-|                  | `Imperfect::Partial(v, l)`  | **new**        |
-|                  | `Imperfect::Failure(e, l)`  | **honest**     |
+| `Ok(v)`          | `Imperfect::True(v)`     | same           |
+| `Err(e)`         | `Imperfect::False(e, l)`  | same           |
+|                  | `Imperfect::Maybe(v, l)`  | **new**        |
+|                  | `Imperfect::False(e, l)`  | **honest**     |
 
 The two empty cells on the left are the argument. `Result` doesn't have a row for partial success or honest failure. That's why terni exists.
 
@@ -58,10 +58,10 @@ Four ways to build an `Imperfect`:
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let a = Imperfect::<i32, String, ConvergenceLoss>::success(42);
-let b = Imperfect::<i32, String, ConvergenceLoss>::partial(42, ConvergenceLoss::new(3, "fixed point"));
-let c = Imperfect::<i32, String, ConvergenceLoss>::failure("gone".into());
-let d = Imperfect::<i32, String, ConvergenceLoss>::failure_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+let a = Imperfect::<i32, String, ConvergenceLoss>::r#true(42);
+let b = Imperfect::<i32, String, ConvergenceLoss>::maybe(42, ConvergenceLoss::new(3, "fixed point"));
+let c = Imperfect::<i32, String, ConvergenceLoss>::r#false("gone".into());
+let d = Imperfect::<i32, String, ConvergenceLoss>::false_with_loss("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 ```
 
 `.failure()` carries zero loss. `.failure_with_loss()` carries accumulated loss from prior steps.
@@ -75,12 +75,12 @@ The bind. Chain operations, accumulate loss.
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-    .eh(|x| Imperfect::Success(x * 2))
-    .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point")));
+let result = Imperfect::<i32, String, ConvergenceLoss>::True(1)
+    .eh(|x| Imperfect::True(x * 2))
+    .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(3, "fixed point")));
 
 assert_eq!(result.ok(), Some(3));
-assert!(result.is_partial());
+assert!(result.is_maybe());
 ```
 
 Recovery from failure carries the cost:
@@ -88,13 +88,13 @@ Recovery from failure carries the cost:
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-let result = Imperfect::<i32, String, ConvergenceLoss>::Success(1)
-    .eh(|x| Imperfect::Partial(x * 2, ConvergenceLoss::new(3, "fixed point")))
-    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point")))
-    .recover(|_e| Imperfect::Success(0));
+let result = Imperfect::<i32, String, ConvergenceLoss>::True(1)
+    .eh(|x| Imperfect::Maybe(x * 2, ConvergenceLoss::new(3, "fixed point")))
+    .eh(|_| Imperfect::<i32, String, ConvergenceLoss>::False("broke".into(), ConvergenceLoss::new(2, "fixed point")))
+    .recover(|_e| Imperfect::True(0));
 
-// Recovery from Failure always produces Partial — the failure was real
-assert!(result.is_partial());
+// Recovery from False always produces Maybe — the failure was real
+assert!(result.is_maybe());
 assert_eq!(result.ok(), Some(0));
 ```
 
@@ -104,11 +104,11 @@ For explicit context with loss accumulation:
 use terni::{Imperfect, Eh, ConvergenceLoss};
 
 let mut eh = Eh::new();
-let a = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::Success(1)).unwrap();
-let b = eh.eh(Imperfect::<_, String, _>::Partial(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
+let a = eh.eh(Imperfect::<i32, String, ConvergenceLoss>::True(1)).unwrap();
+let b = eh.eh(Imperfect::<_, String, _>::Maybe(a + 1, ConvergenceLoss::new(5, "fixed point"))).unwrap();
 let result: Imperfect<i32, String, ConvergenceLoss> = eh.finish(b);
 
-assert!(result.is_partial());
+assert!(result.is_maybe());
 ```
 
 `.imp()` and `.tri()` are aliases for `.eh()` — same bind, different name. Use whichever reads best in your code.
@@ -119,7 +119,7 @@ assert!(result.is_partial());
 
 The `eh!` macro tries extra hard to recover meaning at the boundary. Roll+Loss.
 
-10+ **Success.** 7-9 **Partial** with a cost. 6- **Failure.**
+10+ **True.** 7-9 **Maybe** with a cost. 6- **False.**
 
 For real this time.
 
@@ -135,15 +135,15 @@ fn process(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 }
 
 fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(1, "fixed point"))
+    Imperfect::Maybe(x * 2, ConvergenceLoss::new(1, "fixed point"))
 }
 
 fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Success(x + 10)
+    Imperfect::True(x + 10)
 }
 
 let result = process(5);
-assert!(result.is_partial());
+assert!(result.is_maybe());
 assert_eq!(result.loss().steps_under("fixed point"), Some(1));
 assert_eq!(result.ok(), Some(21));
 ```
@@ -175,13 +175,13 @@ fn full_pbta(input: i32) -> Imperfect<i32, String, ConvergenceLoss> {
 }
 
 // 10+: clean hit. no handler needed.
-# fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> { Imperfect::Success(x) }
-# fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> { Imperfect::Success(x) }
+# fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> { Imperfect::True(x) }
+# fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> { Imperfect::True(x) }
 # fn adjust(v: i32, _l: &ConvergenceLoss) -> i32 { v }
 # fn fallback(_e: String) -> i32 { 0 }
 ```
 
-Both branches are optional and independent. `recover` handles Partial (value came through, something was lost — transforms the value, loss stays). `rescue` handles Failure (nothing survived — brings back a value, accumulated loss carries). Without either, behavior is unchanged.
+Both branches are optional and independent. `recover` handles Maybe (value came through, something was lost — transforms the value, loss stays). `rescue` handles False (nothing survived — brings back a value, accumulated loss carries). Without either, behavior is unchanged.
 
 `return` inside `eh!` returns from the block, not the enclosing function. Use `?` for early exit.
 
@@ -189,7 +189,7 @@ Both branches are optional and independent. `recover` handles Partial (value cam
 
 ## Precedence
 
-`eh!` short-circuits: a `Failure` hides any later `Partial`, even one carrying something the caller knows about. When several results already exist and you need to choose which one is visible, `join_with` collects all of them under an order **you** supply. terni has no default order.
+`eh!` short-circuits: a `False` hides any later `Maybe`, even one carrying something the caller knows about. When several results already exist and you need to choose which one is visible, `join_with` collects all of them under an order **you** supply. terni has no default order.
 
 ```rust
 use terni::{join_with, Imperfect, Located, Outranks, Precedence};
@@ -204,12 +204,12 @@ impl Precedence<&'static str, Marks> for TwistFirst {
 }
 
 let parts: Vec<Imperfect<i32, &'static str, Marks>> = vec![
-    Imperfect::Failure("dark", Located::new(vec!["dark"])),
-    Imperfect::Partial(7, Located::new(vec!["twist"])),
+    Imperfect::False("dark", Located::new(vec!["dark"])),
+    Imperfect::Maybe(7, Located::new(vec!["twist"])),
 ];
 
 // The twist shows. The darkness stays in the loss.
-assert_eq!(join_with(&TwistFirst, parts), Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
+assert_eq!(join_with(&TwistFirst, parts), Imperfect::Maybe(vec![7], Located::new(vec!["dark", "twist"])));
 ```
 
 The order decides only what's visible. Under any order, the combined loss is the `combine` of every part's loss. terni ships no `Precedence` implementation, no `Default`, and no blanket impl, so a join without a signed order doesn't compile.
@@ -225,7 +225,7 @@ The order decides only what's visible. Under any order, the combined loss is the
 - [Terni-functor](docs/terni-functor.md) — the math behind `.eh()`
 - [Migration](docs/migration.md) — moving from `Result<T, E>` to `Imperfect<T, E, L>`
 - [Precedence](docs/precedence.md) — `join_with`: collect results under a signed order, no default
-- [Flight recorder](docs/flight-recorder.md) — `Failure(E, L)` as production telemetry, not stack traces
+- [Flight recorder](docs/flight-recorder.md) — `False(E, L)` as production telemetry, not stack traces
 - [Benchmarks](docs/benchmarks.md) — 0.65 ns per honest step, zero on the success path
 
 ## See it in action

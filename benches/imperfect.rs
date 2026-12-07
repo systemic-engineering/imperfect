@@ -1,9 +1,9 @@
 #![allow(clippy::bind_instead_of_map)]
 //! Benchmarks for terni — the cost of honesty, measured in nanoseconds.
 //!
-//! The thesis: `.eh()` on the Success path is zero-cost compared to Result's
+//! The thesis: `.eh()` on the True path is zero-cost compared to Result's
 //! `.and_then()`. The overhead only appears when loss accumulates through
-//! Partial — and that overhead IS the value. You're paying for information
+//! Maybe — and that overhead IS the value. You're paying for information
 //! that Result throws away.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
@@ -24,24 +24,24 @@ fn bench_construction(c: &mut Criterion) {
         b.iter(|| -> Result<i32, String> { black_box(Err(black_box(String::from("gone")))) })
     });
 
-    group.bench_function("Imperfect::Success", |b| {
+    group.bench_function("Imperfect::True", |b| {
         b.iter(|| -> Imperfect<i32, String, ConvergenceLoss> {
-            black_box(Imperfect::Success(black_box(42)))
+            black_box(Imperfect::True(black_box(42)))
         })
     });
 
-    group.bench_function("Imperfect::Partial", |b| {
+    group.bench_function("Imperfect::Maybe", |b| {
         b.iter(|| -> Imperfect<i32, String, ConvergenceLoss> {
-            black_box(Imperfect::Partial(
+            black_box(Imperfect::Maybe(
                 black_box(42),
                 ConvergenceLoss::new(3, "fixed point"),
             ))
         })
     });
 
-    group.bench_function("Imperfect::Failure", |b| {
+    group.bench_function("Imperfect::False", |b| {
         b.iter(|| -> Imperfect<i32, String, ConvergenceLoss> {
-            black_box(Imperfect::Failure(
+            black_box(Imperfect::False(
                 black_box(String::from("gone")),
                 ConvergenceLoss::new(5, "fixed point"),
             ))
@@ -52,7 +52,7 @@ fn bench_construction(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. .eh() pipeline — Success path vs Result::and_then
+// 2. .eh() pipeline — True path vs Result::and_then
 // ---------------------------------------------------------------------------
 
 fn bench_eh_pipeline(c: &mut Criterion) {
@@ -75,20 +75,20 @@ fn bench_eh_pipeline(c: &mut Criterion) {
         })
     });
 
-    // 10 chained .eh() on Success — should be within noise of Result
+    // 10 chained .eh() on True — should be within noise of Result
     group.bench_function("Imperfect::eh_success", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(1));
-            i.eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(1));
+            i.eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
         })
     });
 
@@ -109,23 +109,23 @@ fn bench_eh_pipeline(c: &mut Criterion) {
         })
     });
 
-    // 10 chained .eh() on Failure — short-circuit, should match Result::Err
+    // 10 chained .eh() on False — short-circuit, should match Result::Err
     group.bench_function("Imperfect::eh_failure", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False(
                 black_box(String::from("nope")),
                 ConvergenceLoss::new(0, "fixed point"),
             );
-            i.eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
+            i.eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
         })
     });
 
@@ -156,39 +156,39 @@ fn bench_eh_partial(c: &mut Criterion) {
         })
     });
 
-    // Every step returns Partial — loss accumulates at every hop.
+    // Every step returns Maybe — loss accumulates at every hop.
     // The delta between this and the Result baseline IS the measurement.
     group.bench_function("Imperfect::eh_all_partial", |b| {
         b.iter(|| {
             let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(1), ConvergenceLoss::new(1, "fixed point"));
-            i.eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                Imperfect::Maybe(black_box(1), ConvergenceLoss::new(1, "fixed point"));
+            i.eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(1, "fixed point")))
         })
     });
 
-    // Mixed: starts Success, hits Partial midway. Loss appears at step 5.
+    // Mixed: starts True, hits Maybe midway. Loss appears at step 5.
     group.bench_function("Imperfect::eh_mixed_partial_at_5", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(1));
-            i.eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point"))) // loss enters
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
-                .eh(|x| Imperfect::Success(x + 1))
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(1));
+            i.eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::Maybe(x + 1, ConvergenceLoss::new(3, "fixed point"))) // loss enters
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
+                .eh(|x| Imperfect::True(x + 1))
         })
     });
 
@@ -211,19 +211,19 @@ fn bench_recover(c: &mut Criterion) {
 
     group.bench_function("Imperfect::recover", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False(
                 black_box(String::from("gone")),
                 ConvergenceLoss::new(3, "fixed point"),
             );
-            i.recover(|_e| Imperfect::Success(black_box(0)))
+            i.recover(|_e| Imperfect::True(black_box(0)))
         })
     });
 
     // Recovery from success (passthrough — no work)
     group.bench_function("Imperfect::recover_noop", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(42));
-            i.recover(|_e| Imperfect::Success(0))
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(42));
+            i.recover(|_e| Imperfect::True(0))
         })
     });
 
@@ -246,7 +246,7 @@ fn bench_map(c: &mut Criterion) {
 
     group.bench_function("Imperfect::map_success", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(42));
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(42));
             i.map(|x| x * 2)
         })
     });
@@ -254,14 +254,14 @@ fn bench_map(c: &mut Criterion) {
     group.bench_function("Imperfect::map_partial", |b| {
         b.iter(|| {
             let i: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(42), ConvergenceLoss::new(3, "fixed point"));
+                Imperfect::Maybe(black_box(42), ConvergenceLoss::new(3, "fixed point"));
             i.map(|x| x * 2)
         })
     });
 
     group.bench_function("Imperfect::map_failure", |b| {
         b.iter(|| {
-            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+            let i: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False(
                 black_box(String::from("gone")),
                 ConvergenceLoss::new(3, "fixed point"),
             );
@@ -281,8 +281,8 @@ fn bench_compose(c: &mut Criterion) {
 
     group.bench_function("success_then_success", |b| {
         b.iter(|| {
-            let a: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(1));
-            let next: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(2));
+            let a: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(1));
+            let next: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(2));
             a.compose(next)
         })
     });
@@ -290,20 +290,20 @@ fn bench_compose(c: &mut Criterion) {
     group.bench_function("partial_then_partial", |b| {
         b.iter(|| {
             let a: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(1), ConvergenceLoss::new(2, "fixed point"));
+                Imperfect::Maybe(black_box(1), ConvergenceLoss::new(2, "fixed point"));
             let next: Imperfect<i32, String, ConvergenceLoss> =
-                Imperfect::Partial(black_box(2), ConvergenceLoss::new(3, "fixed point"));
+                Imperfect::Maybe(black_box(2), ConvergenceLoss::new(3, "fixed point"));
             a.compose(next)
         })
     });
 
     group.bench_function("failure_shortcircuit", |b| {
         b.iter(|| {
-            let a: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Failure(
+            let a: Imperfect<i32, String, ConvergenceLoss> = Imperfect::False(
                 black_box(String::from("nope")),
                 ConvergenceLoss::new(1, "fixed point"),
             );
-            let next: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(black_box(2));
+            let next: Imperfect<i32, String, ConvergenceLoss> = Imperfect::True(black_box(2));
             a.compose(next)
         })
     });
@@ -323,12 +323,10 @@ fn bench_eh_context(c: &mut Criterion) {
         b.iter(|| {
             let mut eh = Eh::<ConvergenceLoss>::new();
             let mut val = eh
-                .eh(Imperfect::<i32, String, _>::Success(black_box(1)))
+                .eh(Imperfect::<i32, String, _>::True(black_box(1)))
                 .unwrap();
             for _ in 0..9 {
-                val = eh
-                    .eh(Imperfect::<i32, String, _>::Success(val + 1))
-                    .unwrap();
+                val = eh.eh(Imperfect::<i32, String, _>::True(val + 1)).unwrap();
             }
             eh.finish::<i32, String>(val)
         })
@@ -339,14 +337,14 @@ fn bench_eh_context(c: &mut Criterion) {
         b.iter(|| {
             let mut eh = Eh::<ConvergenceLoss>::new();
             let mut val = eh
-                .eh(Imperfect::<i32, String, _>::Partial(
+                .eh(Imperfect::<i32, String, _>::Maybe(
                     black_box(1),
                     ConvergenceLoss::new(1, "fixed point"),
                 ))
                 .unwrap();
             for _ in 0..9 {
                 val = eh
-                    .eh(Imperfect::<i32, String, _>::Partial(
+                    .eh(Imperfect::<i32, String, _>::Maybe(
                         val + 1,
                         ConvergenceLoss::new(1, "fixed point"),
                     ))

@@ -27,8 +27,8 @@
 //!
 //! # What shows is a projection
 //!
-//! [`join`] keeps every part as data: the values of the `Success` and
-//! `Partial` parts (each with its own grade and loss), the union of the
+//! [`join`] keeps every part as data: the values of the `True` and
+//! `Maybe` parts (each with its own grade and loss), the union of the
 //! darknesses, and the combined loss. [`Joined::view`] is a pure function of
 //! what was kept: under a caller's signed [`TwistOrder`] it shows the
 //! maximum over the known twists and the darknesses, on one kind scale, so
@@ -43,7 +43,7 @@
 //! never be stored as a [`Darkness`]**, which is received darkness: no light
 //! arrived. The caller's [`TwistOrder::known_twist`] recognises a twist in a
 //! kept part and ranks it on the same scale as the darknesses. When a twist
-//! ranks at least as high as every darkness, the view is `Partial`, and the
+//! ranks at least as high as every darkness, the view is `Maybe`, and the
 //! darknesses stay in [`Joined::zoom`], kept but not shown. A known twist
 //! can therefore always be made to show; hidden, it would become covert.
 //!
@@ -77,18 +77,18 @@
 //! }
 //!
 //! let joined = join(vec![
-//!     Imperfect::<i32, Hole, Located<Vec<&str>>>::Success(1),
-//!     Imperfect::Failure(Hole { at: "x", deep: false }, Loss::zero()),
-//!     Imperfect::Failure(Hole { at: "y", deep: true }, Loss::zero()),
+//!     Imperfect::<i32, Hole, Located<Vec<&str>>>::True(1),
+//!     Imperfect::False(Hole { at: "x", deep: false }, Loss::zero()),
+//!     Imperfect::False(Hole { at: "y", deep: true }, Loss::zero()),
 //! ]);
 //!
 //! // Everything is kept.
-//! assert_eq!(joined.values(), &[Imperfect::Success(1)]);
+//! assert_eq!(joined.values(), &[Imperfect::True(1)]);
 //! assert_eq!(joined.darkness_count(), 2);
 //! // What shows is the caller's projection.
 //! assert_eq!(
 //!     joined.view(&DeepFirst),
-//!     Imperfect::Failure(vec![&Hole { at: "y", deep: true }], Loss::zero()),
+//!     Imperfect::False(vec![&Hole { at: "y", deep: true }], Loss::zero()),
 //! );
 //! ```
 //!
@@ -105,7 +105,7 @@
 //!     fn address(&self) -> u8 { self.0 }
 //! }
 //!
-//! let joined = join(vec![Imperfect::<i32, Hole, Located<Vec<u8>>>::Failure(Hole(1), Loss::zero())]);
+//! let joined = join(vec![Imperfect::<i32, Hole, Located<Vec<u8>>>::False(Hole(1), Loss::zero())]);
 //! let _ = joined.view(&());
 //! ```
 
@@ -141,10 +141,25 @@ impl<I, O, U> Membership<I, O, U> {
         !matches!(self, Membership::Undecided(_))
     }
 
-    /// The deliberate map: `In` and `Out` to `Success`, `Undecided` to
-    /// `Partial` with the loss `measure` reads from it. `measure` is called
+    /// The deliberate map: `In` and `Out` to `True`, `Undecided` to
+    /// `Maybe` with the loss `measure` reads from it. `measure` is called
     /// only for `Undecided`. Nonsense input never reaches a `Membership`;
-    /// an instance refuses it as `Failure` itself.
+    /// an instance refuses it as `False` itself.
+    ///
+    /// A proved outside is true: `Out` lands in `True(Out(..))`, never in
+    /// `False`. `False` is nonsense, refused or couldn't-compute; a
+    /// refutation with its witness is a value.
+    ///
+    /// ```rust
+    /// use terni::fractal::Membership;
+    /// use terni::{ConvergenceLoss, Imperfect};
+    ///
+    /// let out: Membership<(), &str, ()> = Membership::Out("escaped at step 3");
+    /// // `measure` reads only an `Undecided`; it is never called here.
+    /// let read = out.into_imperfect::<(), _>(|_| ConvergenceLoss::new(1, "budget"));
+    /// assert_eq!(read, Imperfect::True(Membership::Out("escaped at step 3")));
+    /// assert!(!matches!(read, Imperfect::False(..)));
+    /// ```
     pub fn into_imperfect<E, L: Loss>(
         self,
         measure: impl FnOnce(&U) -> L,
@@ -152,9 +167,9 @@ impl<I, O, U> Membership<I, O, U> {
         match self {
             Membership::Undecided(u) => {
                 let loss = measure(&u);
-                Imperfect::Partial(Membership::Undecided(u), loss)
+                Imperfect::Maybe(Membership::Undecided(u), loss)
             }
-            decided => Imperfect::Success(decided),
+            decided => Imperfect::True(decided),
         }
     }
 }
@@ -322,17 +337,17 @@ impl<T, E: Darkness, L: Loss> Joined<T, E, L> {
     /// The join of one part.
     pub fn of(part: Imperfect<T, E, L>) -> Self {
         match part {
-            Imperfect::Success(v) => Joined {
-                values: vec![Imperfect::Success(v)],
+            Imperfect::True(v) => Joined {
+                values: vec![Imperfect::True(v)],
                 darkness: Darknesses::empty(),
                 loss: L::zero(),
             },
-            Imperfect::Partial(v, l) => Joined {
-                values: vec![Imperfect::Partial(v, l.clone())],
+            Imperfect::Maybe(v, l) => Joined {
+                values: vec![Imperfect::Maybe(v, l.clone())],
                 darkness: Darknesses::empty(),
                 loss: l,
             },
-            Imperfect::Failure(e, l) => Joined {
+            Imperfect::False(e, l) => Joined {
                 values: Vec::new(),
                 darkness: Darknesses::of(e),
                 loss: l,
@@ -351,7 +366,7 @@ impl<T, E: Darkness, L: Loss> Joined<T, E, L> {
         }
     }
 
-    /// The values of the `Success` and `Partial` parts, in part order, each
+    /// The values of the `True` and `Maybe` parts, in part order, each
     /// with its own grade and loss.
     pub fn values(&self) -> &[Imperfect<T, Infallible, L>] {
         &self.values
@@ -378,11 +393,11 @@ impl<T, E: Darkness, L: Loss> Joined<T, E, L> {
     /// shows = max over the known twists and the darknesses:
     ///
     /// - a darkness ranks strictly above every known twist:
-    ///   `Failure(every darkness of the greatest kind, loss)`;
-    /// - otherwise, a known twist, or any `Partial` value:
-    ///   `Partial(values, loss)` (sticky, even with zero loss); darknesses
+    ///   `False(every darkness of the greatest kind, loss)`;
+    /// - otherwise, a known twist, or any `Maybe` value:
+    ///   `Maybe(values, loss)` (sticky, even with zero loss); darknesses
     ///   stay in [`zoom`](Self::zoom), kept, not shown;
-    /// - otherwise `Success(values)`.
+    /// - otherwise `True(values)`.
     ///
     /// A tie goes to the twist, as in [`join_with`](crate::join_with), where
     /// darkness shows only when it outranks the twist. An order that names no
@@ -403,20 +418,20 @@ impl<T, E: Darkness, L: Loss> Joined<T, E, L> {
             (Some(dark), Some(twist)) => dark > *twist,
         };
         if darkness_shows {
-            return Imperfect::Failure(self.darkness.shows(order), self.loss.clone());
+            return Imperfect::False(self.darkness.shows(order), self.loss.clone());
         }
         let values: Vec<&T> = self
             .values
             .iter()
             .map(|v| match v {
-                Imperfect::Success(t) | Imperfect::Partial(t, _) => t,
-                Imperfect::Failure(never, _) => match *never {},
+                Imperfect::True(t) | Imperfect::Maybe(t, _) => t,
+                Imperfect::False(never, _) => match *never {},
             })
             .collect();
-        if twist.is_some() || self.values.iter().any(Imperfect::is_partial) {
-            Imperfect::Partial(values, self.loss.clone())
+        if twist.is_some() || self.values.iter().any(Imperfect::is_maybe) {
+            Imperfect::Maybe(values, self.loss.clone())
         } else {
-            Imperfect::Success(values)
+            Imperfect::True(values)
         }
     }
 
@@ -518,7 +533,7 @@ where
 
     // The view depends only on the parts: order and grouping move neither
     // the kept parts nor what shows.
-    let fail = |e: &E| Imperfect::<(), E, Located<Vec<()>>>::Failure(e.clone(), Loss::zero());
+    let fail = |e: &E| Imperfect::<(), E, Located<Vec<()>>>::False(e.clone(), Loss::zero());
     let forward = join(samples.iter().map(fail));
     let backward = join(samples.iter().rev().map(fail));
     let (left, right) = samples.split_at(samples.len() / 2);
@@ -566,9 +581,9 @@ fn same_shown<T: PartialEq, E: PartialEq, L: Loss>(
             })
     };
     match (a, b) {
-        (Imperfect::Success(x), Imperfect::Success(y))
-        | (Imperfect::Partial(x, _), Imperfect::Partial(y, _)) => same_values(x, y),
-        (Imperfect::Failure(x, _), Imperfect::Failure(y, _)) => x == y,
+        (Imperfect::True(x), Imperfect::True(y))
+        | (Imperfect::Maybe(x, _), Imperfect::Maybe(y, _)) => same_values(x, y),
+        (Imperfect::False(x, _), Imperfect::False(y, _)) => x == y,
         _ => false,
     }
 }

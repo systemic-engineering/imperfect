@@ -5,7 +5,7 @@ Instructions for AI agents working on the `terni` crate.
 ## The Crate
 
 `terni` — ternary error handling for Rust. The type is `Imperfect<T, E, L: Loss>`.
-Three states: `Success(T)`, `Partial(T, L)`, `Failure(E, L)`.
+Three states: `True(T)`, `Maybe(T, L)`, `False(E, L)`.
 
 Package name on crates.io: `terni`.
 Repo directory: `imperfect/` (historical).
@@ -118,10 +118,10 @@ Same operation. Three names. The terni-functor bind.
 ### Constructors
 
 ```rust
-Imperfect::success(value)              // Success(value)
-Imperfect::partial(value, loss)        // Partial(value, loss)
-Imperfect::failure(error)              // Failure(error, L::zero())
-Imperfect::failure_with_loss(error, l) // Failure(error, l)
+Imperfect::r#true(value)              // True(value)
+Imperfect::maybe(value, loss)        // Maybe(value, loss)
+Imperfect::r#false(error)              // False(error, L::zero())
+Imperfect::false_with_loss(error, l) // False(error, l)
 ```
 
 ### The `Eh` context

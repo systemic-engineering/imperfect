@@ -1,9 +1,9 @@
 [package]
 name = "terni"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Ternary error handling: Success, Partial with measured loss, Failure. Because computation is not binary."
+description = "Ternary error handling: True, Maybe with measured loss, False (nonsense or refused). Because computation is not binary."
 repository = "https://github.com/systemic-engineering/prism"
 keywords = ["error-handling", "partial", "ternary", "pbta", "eh"]
 categories = ["rust-patterns", "no-std"]
@@ -17,7 +17,7 @@ serde = ["dep:serde"]
 fractal = []
 
 [dependencies]
-terni-macros = { version = "0.8", path = "macros", optional = true }
+terni-macros = { version = "0.9", path = "macros", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]

@@ -1,15 +1,15 @@
 //! Precedence: which outcome is visible when results are collected.
 //!
 //! The bind (`.eh()`, `eh!`) is sequential and short-circuits: after a
-//! `Failure` nothing later runs, so a later `Partial` whose loss carries a
+//! `False` nothing later runs, so a later `Maybe` whose loss carries a
 //! *known twist* is never seen. That is the right behaviour for a bind. It
 //! is the wrong one when several results already exist and the question is
 //! which of them to show.
 //!
 //! [`join_with`] collects instead of short-circuiting. Every part is read,
 //! every part's loss is kept, and a caller-supplied [`Precedence`] decides
-//! one thing only: when a known twist (a `Partial` the caller marks) meets
-//! darkness (a `Failure`), which one is visible.
+//! one thing only: when a known twist (a `Maybe` the caller marks) meets
+//! darkness (a `False`), which one is visible.
 //!
 //! - **Precedence decides visibility, never what's kept.** The combined loss
 //!   is the [`Loss::combine`] of every part's loss, in part order, under any
@@ -39,13 +39,13 @@
 //! }
 //!
 //! let parts: Vec<Imperfect<i32, &'static str, Marks>> = vec![
-//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
-//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
+//!     Imperfect::False("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Maybe(7, Located::new(vec!["twist"])),
 //! ];
 //!
 //! // The twist shows, and the darkness is still in the loss.
 //! let joined = join_with(&TwistFirst, parts);
-//! assert_eq!(joined, Imperfect::Partial(vec![7], Located::new(vec!["dark", "twist"])));
+//! assert_eq!(joined, Imperfect::Maybe(vec![7], Located::new(vec!["dark", "twist"])));
 //! ```
 //!
 //! # No default
@@ -57,8 +57,8 @@
 //! use terni::{join_with, Imperfect, Located};
 //!
 //! let parts: Vec<Imperfect<i32, &'static str, Located<Vec<&'static str>>>> = vec![
-//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
-//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
+//!     Imperfect::False("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Maybe(7, Located::new(vec!["twist"])),
 //! ];
 //! let _ = join_with(&(), parts);
 //! ```
@@ -87,8 +87,8 @@
 //! }
 //!
 //! let parts: Vec<Imperfect<i32, &'static str, Located<Vec<&'static str>>>> = vec![
-//!     Imperfect::Failure("dark", Located::new(vec!["dark"])),
-//!     Imperfect::Partial(7, Located::new(vec!["twist"])),
+//!     Imperfect::False("dark", Located::new(vec!["dark"])),
+//!     Imperfect::Maybe(7, Located::new(vec!["twist"])),
 //! ];
 //! let _ = join_with(&Signed, parts);
 //! let _side: Outranks = Outranks::Darkness;
@@ -102,10 +102,10 @@ use crate::{Imperfect, Loss};
 /// [`Precedence`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outranks {
-    /// The known twist is visible: the result is `Partial` with the parts'
+    /// The known twist is visible: the result is `Maybe` with the parts'
     /// values. The darkness stays in the combined loss.
     Twist,
-    /// The darkness is visible: the result is `Failure` with this error. The
+    /// The darkness is visible: the result is `False` with this error. The
     /// twist stays in the combined loss.
     Darkness,
 }
@@ -115,14 +115,14 @@ pub enum Outranks {
 /// terni ships no implementation. Whoever composes results under an order
 /// writes it, names it, and passes it to [`join_with`].
 pub trait Precedence<E, L: Loss> {
-    /// Does this `Partial` loss carry something the caller marks as a known
+    /// Does this `Maybe` loss carry something the caller marks as a known
     /// twist?
     fn known_twist(&self, loss: &L) -> bool;
 
     /// A known twist is present and so is this darkness: which is visible?
     ///
-    /// Asked of the `Failure` parts in part order, until one answers
-    /// [`Outranks::Darkness`], and only when at least one `Partial` part
+    /// Asked of the `False` parts in part order, until one answers
+    /// [`Outranks::Darkness`], and only when at least one `Maybe` part
     /// carries a known twist.
     fn outranks(&self, darkness: &E) -> Outranks;
 }
@@ -131,21 +131,21 @@ pub trait Precedence<E, L: Loss> {
 /// short-circuiting.
 ///
 /// Every part is read. The combined loss is the [`Loss::combine`] of every
-/// part's loss in part order (a `Success` contributes nothing), whatever the
+/// part's loss in part order (a `True` contributes nothing), whatever the
 /// precedence says. What the precedence decides is the visible outcome:
 ///
-/// - **No `Failure`:** `Success(values)` if every part is a `Success`,
-///   otherwise `Partial(values, loss)`. `Partial` is sticky, even with zero
+/// - **No `False`:** `True(values)` if every part is a `True`,
+///   otherwise `Maybe(values, loss)`. `Maybe` is sticky, even with zero
 ///   loss.
-/// - **A `Failure`, and no known twist:** `Failure(first error, loss)`. The
+/// - **A `False`, and no known twist:** `False(first error, loss)`. The
 ///   precedence is not asked.
-/// - **A `Failure` and a known twist:** the first `Failure` whose darkness
-///   [`Outranks::Darkness`] is visible as `Failure(error, loss)`. If the
-///   twist outranks every darkness, the result is `Partial(values, loss)`.
+/// - **A `False` and a known twist:** the first `False` whose darkness
+///   [`Outranks::Darkness`] is visible as `False(error, loss)`. If the
+///   twist outranks every darkness, the result is `Maybe(values, loss)`.
 ///
-/// `values` are the values of the `Success` and `Partial` parts, in part
+/// `values` are the values of the `True` and `Maybe` parts, in part
 /// order. The payloads that are not visible (the values under a visible
-/// `Failure`, the errors under a visible twist) are not loss and are not
+/// `False`, the errors under a visible twist) are not loss and are not
 /// kept; each part's loss is.
 pub fn join_with<T, E, L, P>(
     precedence: &P,
@@ -162,16 +162,16 @@ where
 
     for part in parts {
         let part_loss = match part {
-            Imperfect::Success(v) => {
+            Imperfect::True(v) => {
                 values.push(v);
                 continue;
             }
-            Imperfect::Partial(v, l) => {
+            Imperfect::Maybe(v, l) => {
                 twist = twist || precedence.known_twist(&l);
                 values.push(v);
                 l
             }
-            Imperfect::Failure(e, l) => {
+            Imperfect::False(e, l) => {
                 errors.push(e);
                 l
             }
@@ -190,8 +190,8 @@ where
     };
 
     match (shown, loss) {
-        (Some(e), loss) => Imperfect::Failure(e, loss.unwrap_or_else(L::zero)),
-        (None, Some(loss)) => Imperfect::Partial(values, loss),
-        (None, None) => Imperfect::Success(values),
+        (Some(e), loss) => Imperfect::False(e, loss.unwrap_or_else(L::zero)),
+        (None, Some(loss)) => Imperfect::Maybe(values, loss),
+        (None, None) => Imperfect::True(values),
     }
 }
