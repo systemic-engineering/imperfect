@@ -22,7 +22,7 @@ pub trait Loss: Clone + Default {
 
 `tests/loss_laws.rs` runs these laws on every `Loss` impl terni ships, and a source scan fails the tests if an impl in `src/` is not on its list.
 
-**Important:** `.loss()` on a `Failure(E, L)` returns the *carried* loss — the cost accumulated before the failure — not `L::total()`. If you need total loss, call `L::total()` directly. The carried loss is information you can't reconstruct from the type alone.
+**Important:** `.loss()` on a `False(E, L)` returns the *carried* loss — the cost accumulated before the failure — not `L::total()`. If you need total loss, call `L::total()` directly. The carried loss is information you can't reconstruct from the type alone.
 
 ## No number without its ruler
 
@@ -56,10 +56,10 @@ Distance to crystal, under the criterion that says what "crystal" is.
 use terni::{Imperfect, ConvergenceLoss};
 
 // Solver ran but didn't fully converge
-let step1 = Imperfect::<f64, String, ConvergenceLoss>::Partial(3.14, ConvergenceLoss::new(5, "fixed point"));
+let step1 = Imperfect::<f64, String, ConvergenceLoss>::Maybe(3.14, ConvergenceLoss::new(5, "fixed point"));
 
 // Another step, closer to convergence
-let result = step1.eh(|v| Imperfect::Partial(v * 2.0, ConvergenceLoss::new(2, "fixed point")));
+let result = step1.eh(|v| Imperfect::Maybe(v * 2.0, ConvergenceLoss::new(2, "fixed point")));
 
 // Both readings are kept; the furthest under "fixed point" is 5
 assert_eq!(result.loss().readings().len(), 2);
@@ -73,7 +73,7 @@ assert_eq!(result.loss().steps_under("fixed point"), Some(5));
 
 Which dimensions were dark during observation, under the dimension count they were observed in.
 
-**Domain:** Partial observation — sensor arrays, feature extraction, dimensionality reduction.
+**Domain:** Maybe observation — sensor arrays, feature extraction, dimensionality reduction.
 
 **Combine semantics:** union of dark dimensions under each `total_dims`; observations under different counts stay apart. `aperture()` is derived from the union (never stored, never maxed) and is `None` across counts.
 
@@ -81,13 +81,13 @@ Which dimensions were dark during observation, under the dimension count they we
 use terni::{Imperfect, ApertureLoss};
 
 // Observed 8 of 10 dimensions — dims 2 and 7 were dark
-let step1 = Imperfect::<Vec<f64>, String, ApertureLoss>::Partial(
+let step1 = Imperfect::<Vec<f64>, String, ApertureLoss>::Maybe(
     vec![1.0; 8],
     ApertureLoss::new(vec![2, 7], 10),
 );
 
 // Another observation missed dim 4
-let result = step1.eh(|v| Imperfect::Partial(v, ApertureLoss::new(vec![4], 10)));
+let result = step1.eh(|v| Imperfect::Maybe(v, ApertureLoss::new(vec![4], 10)));
 
 // Union: dims [2, 4, 7] of 10 now dark
 assert_eq!(result.loss().dark_dims_under(10), Some(vec![2, 4, 7]));
@@ -109,13 +109,13 @@ Decision uncertainty at a routing point, under the source of the routing distrib
 use terni::{Imperfect, RoutingLoss};
 
 // Routed to model A with moderate confidence
-let step1 = Imperfect::<String, String, RoutingLoss>::Partial(
+let step1 = Imperfect::<String, String, RoutingLoss>::Maybe(
     "response_a".into(),
     RoutingLoss::new(0.8, 0.3, "router-v2"),  // 0.8 bits entropy, 30% gap
 );
 
 // Second routing, higher confidence
-let result = step1.eh(|v| Imperfect::Partial(v, RoutingLoss::new(0.2, 0.7, "router-v2")));
+let result = step1.eh(|v| Imperfect::Maybe(v, RoutingLoss::new(0.2, 0.7, "router-v2")));
 
 assert_eq!(result.loss().entropy_under("router-v2"), Some(0.8));
 assert_eq!(result.loss().runner_up_gap_under("router-v2"), Some(0.3));
@@ -141,7 +141,7 @@ Track *what* was lost, not just *how much*. `Located<C>` works for any `C: Items
 use terni::{Imperfect, Located, Loss};
 
 let i: Imperfect<i32, &str, Located<Vec<&str>>> =
-    Imperfect::Partial(1, Located::new(vec!["dim_3 dark"]));
+    Imperfect::Maybe(1, Located::new(vec!["dim_3 dark"]));
 assert_eq!(i.loss().items(), &vec!["dim_3 dark"]);
 assert!(!Located::<Vec<&str>>::total().is_zero());
 ```
@@ -157,7 +157,7 @@ use terni::{Imperfect, ConvergenceLoss, RoutingLoss};
 
 type PipelineLoss = (ConvergenceLoss, RoutingLoss);
 
-let result: Imperfect<i32, String, PipelineLoss> = Imperfect::Partial(
+let result: Imperfect<i32, String, PipelineLoss> = Imperfect::Maybe(
     42,
     (ConvergenceLoss::new(3, "fixed point"), RoutingLoss::new(0.5, 0.2, "router-v2")),
 );
@@ -184,10 +184,10 @@ impl Loss for LatencyLoss {
     fn combine(self, other: Self) -> Self { LatencyLoss(self.0.combine(other.0)) }
 }
 
-let result = Imperfect::<String, String, LatencyLoss>::Partial(
+let result = Imperfect::<String, String, LatencyLoss>::Maybe(
     "data".into(),
     LatencyLoss(Readings::one(Duration::from_millis(50), "monotonic")),
-).eh(|v| Imperfect::Partial(
+).eh(|v| Imperfect::Maybe(
     v,
     LatencyLoss(Readings::one(Duration::from_millis(30), "monotonic")),
 ));

@@ -17,28 +17,28 @@ All benchmarks: Criterion, 10-step pipelines, stable x86_64, `--release`. Per-it
 | Variant | Time |
 |---------|------|
 | `Result::Ok` | 1.12 ns |
-| `Imperfect::Success` | 1.33 ns |
-| `Imperfect::Partial` | 1.35 ns |
+| `Imperfect::True` | 1.33 ns |
+| `Imperfect::Maybe` | 1.35 ns |
 
-210 ps overhead for Success. 230 ps for Partial. You will not find this in a profile.
+210 ps overhead for True. 230 ps for Maybe. You will not find this in a profile.
 
 ### Pipeline (10-step `eh` chain)
 
 | Pipeline | Time | Delta |
 |----------|------|-------|
 | `Result::and_then` (all Ok) | 569 ps | -- |
-| `Imperfect::eh` (all Success) | 646 ps | +77 ps |
+| `Imperfect::eh` (all True) | 646 ps | +77 ps |
 | `Result::and_then` (all Ok, baseline) | 621 ps | -- |
-| `Imperfect::eh` (all Partial) | 7.18 ns | +6.56 ns |
-| `Imperfect::eh` (mixed: 5 Success then 5 Partial) | 708 ps | +87 ps |
+| `Imperfect::eh` (all Maybe) | 7.18 ns | +6.56 ns |
+| `Imperfect::eh` (mixed: 5 True then 5 Maybe) | 708 ps | +87 ps |
 
 Three findings stacked:
 
-**Success path is zero-cost.** 77 picoseconds over Result for ten chained operations. That's not overhead, that's CPU noise. The branch predictor sees straight-line Success and optimizes it identically to Result's Ok path.
+**True path is zero-cost.** 77 picoseconds over Result for ten chained operations. That's not overhead, that's CPU noise. The branch predictor sees straight-line True and optimizes it identically to Result's Ok path.
 
-**Partial path is the value.** 7.18 ns for 10 steps of loss accumulation. That's 0.65 ns per step where loss is actually being combined. You're paying for information that Result deletes. The cost is the measurement.
+**Maybe path is the value.** 7.18 ns for 10 steps of loss accumulation. That's 0.65 ns per step where loss is actually being combined. You're paying for information that Result deletes. The cost is the measurement.
 
-**Mixed pipeline: zero-cost until it fires.** `eh_mixed_at_5` runs five Success steps then five Partial steps and lands at 708 ps. Almost identical to ten clean steps. Loss accumulation only activates when loss exists. The branch predictor loves this shape -- long runs of one variant, clean transition, long run of the other.
+**Mixed pipeline: zero-cost until it fires.** `eh_mixed_at_5` runs five True steps then five Maybe steps and lands at 708 ps. Almost identical to ten clean steps. Loss accumulation only activates when loss exists. The branch predictor loves this shape -- long runs of one variant, clean transition, long run of the other.
 
 ### Recovery
 
@@ -54,17 +54,17 @@ Three findings stacked:
 | Operation | Time |
 |-----------|------|
 | `Result::map` | 562 ps |
-| `Imperfect::map` (Success) | 647 ps |
-| `Imperfect::map` (Partial) | 720 ps |
+| `Imperfect::map` (True) | 647 ps |
+| `Imperfect::map` (Maybe) | 720 ps |
 
-Same pattern. Success tracks Result. Partial adds the loss-preservation cost.
+Same pattern. True tracks Result. Maybe adds the loss-preservation cost.
 
 ### Eh Context (10-step)
 
 | Pipeline | Time |
 |----------|------|
-| All Success | 648 ps |
-| All Partial | 6.06 ns |
+| All True | 648 ps |
+| All Maybe | 6.06 ns |
 
 The `Eh` struct adds zero overhead beyond the loss accumulation itself. Same performance characteristics as raw `eh` chains. The context is a zero-cost coordinator.
 

@@ -192,15 +192,15 @@ type R = Readings<u32, &'static str>;
 
 #[test]
 fn eh_joins_losses_by_union() {
-    let out = Imperfect::<i32, &str, R>::Partial(1, Readings::one(2, "r"))
-        .eh(|x| Imperfect::Partial(x + 1, Readings::one(3, "r")));
+    let out = Imperfect::<i32, &str, R>::Maybe(1, Readings::one(2, "r"))
+        .eh(|x| Imperfect::Maybe(x + 1, Readings::one(3, "r")));
     assert_eq!(out.loss().len(), 2);
 }
 
 #[test]
 fn recover_joins_losses_by_union() {
-    let out = Imperfect::<i32, &str, R>::Failure("e", Readings::one(2, "r"))
-        .recover(|_| Imperfect::Partial(0, Readings::one(3, "r")));
+    let out = Imperfect::<i32, &str, R>::False("e", Readings::one(2, "r"))
+        .recover(|_| Imperfect::Maybe(0, Readings::one(3, "r")));
     assert_eq!(out.loss().len(), 2);
 }
 
@@ -221,8 +221,8 @@ fn join_with_joins_losses_by_union() {
     let out = join_with(
         &NoTwist,
         [
-            Imperfect::<i32, &str, R>::Partial(1, Readings::one(2, "r")),
-            Imperfect::Partial(2, Readings::one(3, "r")),
+            Imperfect::<i32, &str, R>::Maybe(1, Readings::one(2, "r")),
+            Imperfect::Maybe(2, Readings::one(3, "r")),
         ],
     );
     assert_eq!(out.loss().len(), 2);

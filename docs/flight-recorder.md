@@ -9,7 +9,7 @@ A stack trace is a post-mortem. It's reconstructed after the crash. It tells
 you where the failure happened. It's a debug artifact — gated behind
 `RUST_BACKTRACE=1`, stripped in release builds, untyped, uncomposable.
 
-The loss on `Failure(E, L)` is a flight recorder. It was running before
+The loss on `False(E, L)` is a flight recorder. It was running before
 anything went wrong. It tells you what every step cost — not just the failure
 point. It's a production type — in the signature, enforced by the compiler,
 typed, composable, always on.
@@ -33,7 +33,7 @@ use terni::{Imperfect, RoutingLoss};
 let r: Result<i32, &str> = Err("validation failed");
 
 // Imperfect: you get the error AND the receipt.
-let i: Imperfect<i32, &str, RoutingLoss> = Imperfect::Failure(
+let i: Imperfect<i32, &str, RoutingLoss> = Imperfect::False(
     "validation failed",
     RoutingLoss::new(0.7, 0.1, "router-v2"),
     // entropy 0.7: the routing was uncertain
@@ -41,7 +41,7 @@ let i: Imperfect<i32, &str, RoutingLoss> = Imperfect::Failure(
 );
 ```
 
-The loss on the Failure tells you not just what failed but what the system
+The loss on the False tells you not just what failed but what the system
 was doing when it failed. How uncertain. How far from crystal. What it cost
 to arrive here.
 
@@ -53,22 +53,22 @@ In a pipeline:
 use terni::{Imperfect, ConvergenceLoss};
 
 fn step_one(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x + 1, ConvergenceLoss::new(3, "fixed point"))
+    Imperfect::Maybe(x + 1, ConvergenceLoss::new(3, "fixed point"))
 }
 
 fn step_two(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Partial(x * 2, ConvergenceLoss::new(5, "fixed point"))
+    Imperfect::Maybe(x * 2, ConvergenceLoss::new(5, "fixed point"))
 }
 
 fn step_three(x: i32) -> Imperfect<i32, String, ConvergenceLoss> {
-    Imperfect::Failure("broke".into(), ConvergenceLoss::new(2, "fixed point"))
+    Imperfect::False("broke".into(), ConvergenceLoss::new(2, "fixed point"))
 }
 
 let result = step_one(1)
     .eh(step_two)
     .eh(step_three);
 
-// result is Failure("broke", loss) with all three readings: 3, 5 and 2
+// result is False("broke", loss) with all three readings: 3, 5 and 2
 // steps under "fixed point". Nothing is netted; the worst convergence
 // across the pipeline is a read: steps_under("fixed point") == Some(5).
 // Steps 1 and 2 succeeded partially. Step 3 failed.
@@ -81,8 +81,8 @@ loss from the entire journey.
 
 ## Zero cost on the success path
 
-When every step returns `Success`, no loss is allocated. The `.eh()` bind
-on `Success` is a direct function application — same as `Result::and_then`
+When every step returns `True`, no loss is allocated. The `.eh()` bind
+on `True` is a direct function application — same as `Result::and_then`
 on `Ok`. The flight recorder has zero overhead when there's nothing to record.
 
 The cost only appears when loss accumulates — and that cost IS the value.
@@ -98,7 +98,7 @@ use terni::{Imperfect, ConvergenceLoss, RoutingLoss};
 // Track two independent loss dimensions simultaneously
 type PipelineLoss = (ConvergenceLoss, RoutingLoss);
 
-let result: Imperfect<i32, String, PipelineLoss> = Imperfect::Partial(
+let result: Imperfect<i32, String, PipelineLoss> = Imperfect::Maybe(
     42,
     (ConvergenceLoss::new(3, "fixed point"), RoutingLoss::new(0.5, 0.2, "router-v2")),
 );
@@ -112,7 +112,7 @@ Use a located `Vec<String>` as a labeled loss log:
 ```rust
 use terni::{Imperfect, Located};
 
-let result: Imperfect<i32, String, Located<Vec<String>>> = Imperfect::Partial(
+let result: Imperfect<i32, String, Located<Vec<String>>> = Imperfect::Maybe(
     42,
     Located::new(vec!["step 1: cache miss".into(), "step 3: fallback used".into()]),
 );
@@ -160,14 +160,14 @@ impl Transport for TestBundle {
         let compressed = [state[0], state[1], 0.0, 0.0];
         let loss = state[2].abs() + state[3].abs();
         if loss == 0.0 {
-            Imperfect::success(compressed)
+            Imperfect::r#true(compressed)
         } else {
-            Imperfect::partial(compressed, ScalarLoss::new(loss))
+            Imperfect::maybe(compressed, ScalarLoss::new(loss))
         }
     }
 }
 ```
 
-The two zeroed-out dimensions are measured. The flight recorder captures exactly what was discarded, in bits. Downstream consumers see `Partial` and know: a value exists, but it cost something. The loss says how much.
+The two zeroed-out dimensions are measured. The flight recorder captures exactly what was discarded, in bits. Downstream consumers see `Maybe` and know: a value exists, but it cost something. The loss says how much.
 
 [Back to README](../README.md) · [Loss types →](loss-types.md) · [Benchmarks →](benchmarks.md)

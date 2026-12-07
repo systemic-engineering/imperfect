@@ -113,10 +113,10 @@ type Lit = Imperfect<i32, Infallible, Marks>;
 
 fn twisted(part: &Lit) -> bool {
     match part {
-        Imperfect::Partial(_, loss) => loss.items().contains(&"twist"),
+        Imperfect::Maybe(_, loss) => loss.items().contains(&"twist"),
         // A twist can also be read from a value: 42 is marked.
-        Imperfect::Success(v) => *v == 42,
-        Imperfect::Failure(never, _) => match *never {},
+        Imperfect::True(v) => *v == 42,
+        Imperfect::False(never, _) => match *never {},
     }
 }
 
@@ -293,10 +293,10 @@ type Part = Imperfect<i32, Hole, Marks>;
 
 fn mixed() -> Vec<Part> {
     vec![
-        Imperfect::Success(1),
-        Imperfect::Partial(2, m(&["l"])),
-        Imperfect::Failure(hole("e1", Kind::Received), m(&[])),
-        Imperfect::Failure(hole("e2", Kind::Paradox), m(&[])),
+        Imperfect::True(1),
+        Imperfect::Maybe(2, m(&["l"])),
+        Imperfect::False(hole("e1", Kind::Received), m(&[])),
+        Imperfect::False(hole("e2", Kind::Paradox), m(&[])),
     ]
 }
 
@@ -306,7 +306,7 @@ fn join_keeps_every_value_every_darkness_and_the_loss() {
 
     assert_eq!(
         joined.values(),
-        &[Imperfect::Success(1), Imperfect::Partial(2, m(&["l"]))]
+        &[Imperfect::True(1), Imperfect::Maybe(2, m(&["l"]))]
     );
     assert_eq!(joined.zoom().count(), 2);
     assert_eq!(
@@ -331,11 +331,11 @@ fn view_under_two_orders_shows_different_things_over_identical_data() {
 
     assert_eq!(
         paradox,
-        Imperfect::Failure(vec![&hole("e2", Kind::Paradox)], m(&["l"]))
+        Imperfect::False(vec![&hole("e2", Kind::Paradox)], m(&["l"]))
     );
     assert_eq!(
         received,
-        Imperfect::Failure(vec![&hole("e1", Kind::Received)], m(&["l"]))
+        Imperfect::False(vec![&hole("e1", Kind::Received)], m(&["l"]))
     );
     assert_ne!(paradox, received);
     // The view is a projection: the kept data did not move.
@@ -344,31 +344,31 @@ fn view_under_two_orders_shows_different_things_over_identical_data() {
 
 #[test]
 fn view_without_darkness_shows_the_values() {
-    let clean: Joined<i32, Hole, Marks> = join(vec![Imperfect::Success(1), Imperfect::Success(2)]);
-    assert_eq!(clean.view(&ParadoxFirst), Imperfect::Success(vec![&1, &2]));
+    let clean: Joined<i32, Hole, Marks> = join(vec![Imperfect::True(1), Imperfect::True(2)]);
+    assert_eq!(clean.view(&ParadoxFirst), Imperfect::True(vec![&1, &2]));
 
     let partial: Joined<i32, Hole, Marks> =
-        join(vec![Imperfect::Success(1), Imperfect::Partial(2, m(&[]))]);
-    // Partial is sticky, even with zero loss.
+        join(vec![Imperfect::True(1), Imperfect::Maybe(2, m(&[]))]);
+    // Maybe is sticky, even with zero loss.
     assert_eq!(
         partial.view(&ParadoxFirst),
-        Imperfect::Partial(vec![&1, &2], m(&[]))
+        Imperfect::Maybe(vec![&1, &2], m(&[]))
     );
 
     let nothing: Joined<i32, Hole, Marks> = Joined::empty();
-    assert_eq!(nothing.view(&ParadoxFirst), Imperfect::Success(vec![]));
+    assert_eq!(nothing.view(&ParadoxFirst), Imperfect::True(vec![]));
 }
 
 #[test]
 fn view_shows_every_member_of_the_top_kind() {
     let joined: Joined<i32, Hole, Marks> = join(vec![
-        Imperfect::Failure(hole("c", Kind::Paradox), m(&[])),
-        Imperfect::Failure(hole("b", Kind::Received), m(&[])),
-        Imperfect::Failure(hole("a", Kind::Paradox), m(&[])),
+        Imperfect::False(hole("c", Kind::Paradox), m(&[])),
+        Imperfect::False(hole("b", Kind::Received), m(&[])),
+        Imperfect::False(hole("a", Kind::Paradox), m(&[])),
     ]);
     assert_eq!(
         joined.view(&ParadoxFirst),
-        Imperfect::Failure(
+        Imperfect::False(
             vec![&hole("a", Kind::Paradox), &hole("c", Kind::Paradox)],
             m(&[])
         )
@@ -390,11 +390,11 @@ fn joined_join_is_associative_and_join_of_parts_is_the_fold() {
 // --- Twists are twisted light, never darkness ---------------------------
 
 fn dark() -> Part {
-    Imperfect::Failure(hole("dark", Kind::Paradox), m(&["cost"]))
+    Imperfect::False(hole("dark", Kind::Paradox), m(&["cost"]))
 }
 
 fn twist() -> Part {
-    Imperfect::Partial(7, m(&["twist"]))
+    Imperfect::Maybe(7, m(&["twist"]))
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn a_known_twist_shows_over_darkness_in_either_order() {
     for parts in [vec![dark(), twist()], vec![twist(), dark()]] {
         let joined = join(parts);
         match joined.view(&TwistOverDark) {
-            Imperfect::Partial(values, loss) => {
+            Imperfect::Maybe(values, loss) => {
                 assert_eq!(values, vec![&7]);
                 assert!(loss.items().contains(&"twist") && loss.items().contains(&"cost"));
             }
@@ -418,10 +418,10 @@ fn a_known_twist_shows_over_darkness_in_either_order() {
 
 #[test]
 fn a_twist_read_from_a_value_shows_as_partial() {
-    let joined = join(vec![dark(), Imperfect::Success(42)]);
+    let joined = join(vec![dark(), Imperfect::True(42)]);
     assert_eq!(
         joined.view(&TwistOverDark),
-        Imperfect::Partial(vec![&42], m(&["cost"]))
+        Imperfect::Maybe(vec![&42], m(&["cost"]))
     );
 }
 
@@ -430,7 +430,7 @@ fn darkness_shows_when_the_order_ranks_it_above_the_twist() {
     let joined = join(vec![twist(), dark()]);
     assert_eq!(
         joined.view(&DarkOverTwist),
-        Imperfect::Failure(vec![&hole("dark", Kind::Paradox)], m(&["twist", "cost"]))
+        Imperfect::False(vec![&hole("dark", Kind::Paradox)], m(&["twist", "cost"]))
     );
 }
 
@@ -445,9 +445,9 @@ fn the_twist_law_helper_holds_for_both_signings() {
     let parts = vec![
         twist(),
         dark(),
-        Imperfect::Success(1),
-        Imperfect::Failure(hole("r", Kind::Received), m(&[])),
-        Imperfect::Success(42),
+        Imperfect::True(1),
+        Imperfect::False(hole("r", Kind::Received), m(&[])),
+        Imperfect::True(42),
     ];
     assert_eq!(twist_laws(&parts, &TwistOverDark), Ok(()));
     assert_eq!(twist_laws(&parts, &DarkOverTwist), Ok(()));
@@ -592,14 +592,14 @@ impl TwistOrder<i32, Hole, Marks> for RpsTwists {
 #[test]
 fn the_twist_law_helper_refuses_a_twist_order_that_is_not_transitive() {
     // Forward, the greatest twist is scissors, above the paper darkness:
-    // Partial. Backward it is rock, below it: Failure.
+    // Maybe. Backward it is rock, below it: False.
     let parts: Vec<Part> = vec![
-        Imperfect::Success(0),
-        Imperfect::Success(1),
-        Imperfect::Success(2),
-        Imperfect::Failure(hole("p", Kind::Paradox), m(&[])),
+        Imperfect::True(0),
+        Imperfect::True(1),
+        Imperfect::True(2),
+        Imperfect::False(hole("p", Kind::Paradox), m(&[])),
     ];
-    assert!(join(parts.clone()).view(&RpsTwists).is_partial());
+    assert!(join(parts.clone()).view(&RpsTwists).is_maybe());
     assert!(join(parts.iter().rev().cloned()).view(&RpsTwists).is_err());
     assert_eq!(
         twist_laws(&parts, &RpsTwists),

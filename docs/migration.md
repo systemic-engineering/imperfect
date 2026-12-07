@@ -6,16 +6,16 @@ Moving from `Result<T, E>` to `Imperfect<T, E, L>`. You don't have to convert ev
 
 | Result           | terni                       |                |
 |------------------|-----------------------------|----------------|
-| `Ok(v)`          | `Imperfect::Success(v)`     | same           |
-| `Err(e)`         | `Imperfect::Failure(e, l)`  | same           |
-|                  | `Imperfect::Partial(v, l)`  | **new**        |
-|                  | `Imperfect::Failure(e, l)`  | **honest**     |
+| `Ok(v)`          | `Imperfect::True(v)`     | same           |
+| `Err(e)`         | `Imperfect::False(e, l)`  | same           |
+|                  | `Imperfect::Maybe(v, l)`  | **new**        |
+|                  | `Imperfect::False(e, l)`  | **honest**     |
 
 The two empty cells on the left are the argument. `Result` doesn't have a row for partial success or honest failure. That's why terni exists.
 
-Convenience constructors: `.success(v)`, `.partial(v, l)`, `.failure(e)` (zero loss), `.failure_with_loss(e, l)` (carries accumulated loss).
+Convenience constructors: `Imperfect::r#true(v)`, `Imperfect::maybe(v, l)`, `Imperfect::r#false(e)` (zero loss), `Imperfect::false_with_loss(e, l)` (carries accumulated loss).
 
-`Failure(E, L)` carries accumulated loss — the cost of getting here. `Result::Err` carries only the error. The loss is information you can't recover from the error alone: how much work happened before the failure, how close you were, what was already spent.
+`False(E, L)` carries accumulated loss — the cost of getting here. `Result::Err` carries only the error. The loss is information you can't recover from the error alone: how much work happened before the failure, how close you were, what was already spent.
 
 ## Step 1: Choose a Loss type
 
@@ -24,7 +24,7 @@ What does "partial success" mean in your domain?
 | If your code does... | Use |
 |---|---|
 | Iterative refinement, convergence loops | `ConvergenceLoss` |
-| Partial observation, missing dimensions | `ApertureLoss` |
+| Maybe observation, missing dimensions | `ApertureLoss` |
 | Routing decisions, classifier selection | `RoutingLoss` |
 | Values taken under a named ruler | `Readings<V, R>` |
 | A list of what was lost (events, names, addresses) | `Located<Vec<T>>` (or `HashSet`, `BTreeSet`, `String`) |
@@ -55,12 +55,12 @@ use terni::{Imperfect, ConvergenceLoss};
 fn process(input: &str) -> Imperfect<i32, String, ConvergenceLoss> {
     let n: i32 = match input.parse() {
         Ok(n) => n,
-        Err(e) => return Imperfect::Failure(e.to_string(), ConvergenceLoss::zero()),
+        Err(e) => return Imperfect::False(e.to_string(), ConvergenceLoss::zero()),
     };
     if n > 100 {
-        Imperfect::Partial(100, ConvergenceLoss::new(1, "fixed point"))  // clamped — loss recorded
+        Imperfect::Maybe(100, ConvergenceLoss::new(1, "fixed point"))  // clamped — loss recorded
     } else {
-        Imperfect::Success(n)
+        Imperfect::True(n)
     }
 }
 ```
@@ -88,7 +88,7 @@ After:
 use terni::{Imperfect, Eh, ConvergenceLoss};
 
 # fn process(_: &str) -> Imperfect<i32, String, ConvergenceLoss> {
-#     Imperfect::Success(1)
+#     Imperfect::True(1)
 # }
 fn run(a: &str, b: &str) -> Imperfect<i32, String, ConvergenceLoss> {
     let mut eh = Eh::new();
@@ -104,7 +104,7 @@ Or use the pipeline directly:
 use terni::{Imperfect, ConvergenceLoss};
 
 # fn process(_: &str) -> Imperfect<i32, String, ConvergenceLoss> {
-#     Imperfect::Success(1)
+#     Imperfect::True(1)
 # }
 fn run(a: &str, b: &str) -> Imperfect<i32, String, ConvergenceLoss> {
     process(a).eh(|x| process(b).map(|y| x + y))
@@ -118,17 +118,17 @@ fn run(a: &str, b: &str) -> Imperfect<i32, String, ConvergenceLoss> {
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
-// Result → Imperfect (Ok becomes Success, Err becomes Failure)
+// Result → Imperfect (Ok becomes True, Err becomes False)
 let from_result: Imperfect<i32, String, ConvergenceLoss> =
     Ok::<i32, String>(42).into();
 assert!(from_result.is_ok());
 
-// Imperfect → Result (Success and Partial both become Ok, loss is discarded)
+// Imperfect → Result (True and Maybe both become Ok, loss is discarded)
 let back: Result<i32, String> =
-    Imperfect::<i32, String, ConvergenceLoss>::Partial(42, ConvergenceLoss::new(3, "fixed point")).into();
+    Imperfect::<i32, String, ConvergenceLoss>::Maybe(42, ConvergenceLoss::new(3, "fixed point")).into();
 assert_eq!(back, Ok(42));
 
-// Option → Imperfect (Some becomes Success, None becomes Failure(()))
+// Option → Imperfect (Some becomes True, None becomes False(()))
 let from_option: Imperfect<i32, (), ConvergenceLoss> = Some(42).into();
 assert!(from_option.is_ok());
 ```
@@ -139,30 +139,30 @@ You don't need to convert your entire codebase. Convert the functions where part
 
 ## Step 5: Recovery
 
-`Result` has `.unwrap_or()` and `.unwrap_or_else()`. So does `Imperfect` — but recovery from `Failure` always produces `Partial`, never `Success`. The failure happened. The cost is real.
+`Result` has `.unwrap_or()` and `.unwrap_or_else()`. So does `Imperfect` — but recovery from `False` always produces `Maybe`, never `True`. The failure happened. The cost is real.
 
 ```rust
 use terni::{Imperfect, ConvergenceLoss};
 
 // unwrap_or: static default
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
+    Imperfect::False("gone".into(), ConvergenceLoss::new(5, "fixed point"));
 let recovered = failed.unwrap_or(0);
-assert!(recovered.is_partial());  // never Success
+assert!(recovered.is_maybe());  // never True
 assert_eq!(recovered.ok(), Some(0));
 assert_eq!(recovered.loss().steps_under("fixed point"), Some(5));  // cost survives
 
 // recover: full control
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(3, "fixed point"));
-let recovered = failed.recover(|_e| Imperfect::Success(42));
-assert!(recovered.is_partial());  // recovery from Failure → always Partial
+    Imperfect::False("gone".into(), ConvergenceLoss::new(3, "fixed point"));
+let recovered = failed.recover(|_e| Imperfect::True(42));
+assert!(recovered.is_maybe());  // recovery from False → always Maybe
 assert_eq!(recovered.ok(), Some(42));
 assert_eq!(recovered.loss().steps_under("fixed point"), Some(3));
 
 // err_with_loss: extract both error and accumulated loss
 let failed: Imperfect<i32, String, ConvergenceLoss> =
-    Imperfect::Failure("gone".into(), ConvergenceLoss::new(7, "fixed point"));
+    Imperfect::False("gone".into(), ConvergenceLoss::new(7, "fixed point"));
 let (error, loss) = failed.err_with_loss().unwrap();
 assert_eq!(error, "gone");
 assert_eq!(loss.steps_under("fixed point"), Some(7));
@@ -178,9 +178,9 @@ prism-core migrated from `ShannonLoss` (a former terni type) to a local `ScalarL
 // ShannonLoss from terni (removed upstream)
 use terni::ShannonLoss;
 
-Imperfect::Success(output)
-Imperfect::Partial(output, ShannonLoss::new(bits))
-Imperfect::Failure(error, ShannonLoss::new(0.0))
+Imperfect::True(output)
+Imperfect::Maybe(output, ShannonLoss::new(bits))
+Imperfect::False(error, ShannonLoss::new(0.0))
 ```
 
 **After:**
@@ -189,20 +189,38 @@ Imperfect::Failure(error, ShannonLoss::new(0.0))
 // ScalarLoss — core's own Loss impl
 use prism_core::ScalarLoss;
 
-Imperfect::success(output)
-Imperfect::partial(output, ScalarLoss::new(bits))
-Imperfect::failure(error)  // zero loss by default
+Imperfect::r#true(output)
+Imperfect::maybe(output, ScalarLoss::new(bits))
+Imperfect::r#false(error)  // zero loss by default
 ```
 
 Key decisions in the migration:
 
 1. **Own the loss type.** When the upstream type changed, core defined `ScalarLoss` locally — a 39-line file implementing the `Loss` monoid with additive `combine`. No external dependency for a domain-specific measurement.
 
-2. **Constructor methods over enum variants.** `Imperfect::failure(e)` replaces `Imperfect::Failure(e, L::zero())` — the zero loss is the common case and shouldn't require spelling out. `Imperfect::failure_with_loss(e, l)` for the rare case where accumulated loss needs explicit attachment.
+2. **Constructor methods over enum variants.** `Imperfect::r#false(e)` replaces `Imperfect::False(e, L::zero())` — the zero loss is the common case and shouldn't require spelling out. `Imperfect::false_with_loss(e, l)` for the rare case where accumulated loss needs explicit attachment.
 
 3. **Gradual.** The `Beam` trait's `tick` primitive still pattern-matches on `Imperfect` variants directly — because it needs to destructure the inner values to build new beam structs. The refactor targeted constructors and leaf code, not the pipeline primitive.
 
 Total diff: 6 files changed, 27 insertions, 27 deletions. All 182 tests pass unchanged.
+
+## 0.8 → 0.9: the arms are True, Maybe, False
+
+terni 0.9 renames the arms so the shape is the same everywhere (prism-034). The meaning of each arm is on the enum's docs; `False` is nonsense, refused or couldn't-compute, never "refuted": a refutation is a value, so it is `True` (a proved `Membership::Out` lands in `True(Out(..))`). No deprecated aliases.
+
+| 0.8 | 0.9 |
+|---|---|
+| `Imperfect::Success(v)` | `Imperfect::True(v)` |
+| `Imperfect::Partial(v, l)` | `Imperfect::Maybe(v, l)` |
+| `Imperfect::Failure(e, l)` | `Imperfect::False(e, l)` |
+| `Imperfect::success(v)` | `Imperfect::r#true(v)` |
+| `Imperfect::partial(v, l)` | `Imperfect::maybe(v, l)` |
+| `Imperfect::failure(e)` | `Imperfect::r#false(e)` |
+| `Imperfect::failure_with_loss(e, l)` | `Imperfect::false_with_loss(e, l)` |
+| `.is_partial()` | `.is_maybe()` |
+| serde `"status": "success" / "partial" / "failure"` | `"status": "true" / "maybe" / "false"` |
+
+`is_ok()`, `is_err()`, `ok()`, `err()`, the loss on `Maybe` and `False`, and `Measurement`'s `settled` / `measured` / `failed` are unchanged.
 
 ## 0.7 → 0.8: the loss carries its ruler
 
