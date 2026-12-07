@@ -145,6 +145,21 @@ impl<I, O, U> Membership<I, O, U> {
     /// `Partial` with the loss `measure` reads from it. `measure` is called
     /// only for `Undecided`. Nonsense input never reaches a `Membership`;
     /// an instance refuses it as `Failure` itself.
+    ///
+    /// A proved outside is true: `Out` lands in `True(Out(..))`, never in
+    /// `False`. `False` is nonsense, refused or couldn't-compute; a
+    /// refutation with its witness is a value.
+    ///
+    /// ```rust
+    /// use terni::fractal::Membership;
+    /// use terni::{ConvergenceLoss, Imperfect};
+    ///
+    /// let out: Membership<(), &str, ()> = Membership::Out("escaped at step 3");
+    /// // `measure` reads only an `Undecided`; it is never called here.
+    /// let read = out.into_imperfect::<(), _>(|_| ConvergenceLoss::new(1, "budget"));
+    /// assert_eq!(read, Imperfect::True(Membership::Out("escaped at step 3")));
+    /// assert!(!matches!(read, Imperfect::False(..)));
+    /// ```
     pub fn into_imperfect<E, L: Loss>(
         self,
         measure: impl FnOnce(&U) -> L,

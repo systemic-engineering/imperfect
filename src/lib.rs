@@ -3310,7 +3310,7 @@ mod tests {
         fn success_serializes_as_status_success() {
             let v: Imperfect<i32, String, ConvergenceLoss> = Imperfect::Success(42);
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "success");
+            assert_eq!(json["status"], "true");
         }
 
         #[test]
@@ -3320,7 +3320,7 @@ mod tests {
                 ConvergenceLoss::new(3, "fixed point"),
             );
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "partial");
+            assert_eq!(json["status"], "maybe");
             assert!(
                 json.get("loss").is_some(),
                 "loss must be present, got: {}",
@@ -3333,7 +3333,7 @@ mod tests {
             let v: Imperfect<i32, String, ConvergenceLoss> =
                 Imperfect::Failure("gone".into(), ConvergenceLoss::new(5, "fixed point"));
             let json = serde_json::to_value(&v).unwrap();
-            assert_eq!(json["status"], "failure");
+            assert_eq!(json["status"], "false");
         }
 
         #[test]
@@ -3375,8 +3375,8 @@ mod tests {
             );
             let json = serde_json::to_value(&v).unwrap();
             // Three-state semantics: Partial is NOT Success
-            assert_ne!(json["status"], "success");
-            assert_eq!(json["status"], "partial");
+            assert_ne!(json["status"], "true");
+            assert_eq!(json["status"], "maybe");
         }
     }
 }
